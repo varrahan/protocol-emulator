@@ -8,6 +8,7 @@ in both RTL and gate simulations.
 
 | Test | Observations |
 | --- | --- |
+| Capture reset | Read all four width nibbles on each channel immediately after power-up reset and require zero before any program is loaded |
 | Host driver | Load the actual SPI image through the blocking Python driver, tie MOSI to MISO in the testbench, queue a byte and read it back |
 | Full table | Load 256 rows, reject an extra nibble, jump to the last address and check the outputs |
 | Loader and faults | Reject partial starts, malformed transfers and live edits. Release outputs on halt, invalid jumps, FIFO errors or deselection |
@@ -37,28 +38,39 @@ in both RTL and gate simulations.
 | Predicate wake-up | After 1,024 clocks, use a one-clock pin pulse to trigger a compare. Check the next branch, timing, TX arrival, stop, restart and deselection |
 | Timed interrupt | Interrupt a long wait, measure the next delay, branch on a miss and verify writes on every matched self-loop |
 
-The extra RTL-only [activity test](power_checks.py) checks ring writes,
+The two RTL-only [activity tests](power_checks.py) check ring writes,
 clocked loader cycles, 128 stopped clocks and a 64-clock empty TX wait.
 Status reads leave the stopped execution bank idle. Each host TX nibble
 clocks that bank once and leaves its timing counters idle.
 After the initial setup, each SPI byte takes 104 system clocks, 19 execution
 clocks, 103 timing clocks and three SRAM reads. The testbench starts the
 clock low to latch reset before the first rising edge. [clock_gate.v](clock_gate.v)
-is a low-phase latch model for RTL simulation. The routed netlist uses the IHP library cells. The 28
-functional tests are identical in both flows. `make check-layout` also
-runs an explicit min/max path check on every integrated gate enable and
+is a low-phase latch model for RTL simulation. The routed netlist uses the
+IHP library cells. Both flows run the same 31 functional tests.
+`make check-layout` also runs a min/max path check on every integrated gate enable and
 checks for minimum clock pulse-width and period violations.
+
+The watchdog tests replace a 16-clock deadline with a one-clock deadline
+and check that the interrupt fires before the original deadline. They also
+disarm a live count and cancel a pulse while preserving a completed capture
+on the other lane. The RTL pulse counters require exactly 1,024 watchdog
+edges for a 1,024-clock wait. The execution and context banks wake on
+the final edge. A pin-only abort consumes no watchdog pulses.
 
 ### Activity and power estimates
 
 Run `make power` after a successful hardening run. The driver in
 [scripts/power.sh](../scripts/power.sh) simulates the routed netlist with
 [power_tb.v](power_tb.v). Both channels load the same [program](power_program.py).
-The eight cases cover stopped channels, waiting for TX, a UART frame,
-dual SPI loopback, pulse transmission, two 4,096-clock delays, a pin wait
-with WATCH armed and one SPI loopback with the other channel stopped.
+The thirteen cases cover stopped channels, waiting for TX, a UART frame,
+dual SPI loopback, pulse transmission, two 4,096-clock delays, a deadline
+while waiting on a pin and one SPI loopback with the other channel stopped.
+They also cover a pin-only guard, a 2,048-clock pulse with and without a
+deadline and a 15 kHz PS/2 frame with a deadline active during reception.
+The single-channel SPI test is repeated on the other channel with identical bytes.
 The benchmark checks acknowledgement, running status, FIFO occupancy,
-timer edges and watchdog state. It excludes configuration and FIFO prefill. The initial
+timer edges, guard state, captured width and the received PS/2 byte.
+It excludes configuration and FIFO prefill. The initial
 waveform captures internal cell pins as well as the top-level I/O.
 
 OpenSTA reads the nominal routed SPEF and the matching standard-cell and

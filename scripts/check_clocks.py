@@ -24,7 +24,7 @@ def check(run):
     gates = set(re.findall(r"\bsg13cmos5l_lgcp_1\s+\\?(\S+)\s+\(", netlist.read_text()))
     required = {f"lane{n}.{gate}" for n in range(2) for gate in (
         "loader_gate", "context_gate", "exec_gate", "timing_gate",
-        "txq.store_gate", "rxq.store_gate",
+        "txq.store_gate", "rxq.store_gate", "watchdog_gate",
     )}
     if required - gates:
         raise SystemExit(f"Missing integrated clock gates {sorted(required - gates)}")

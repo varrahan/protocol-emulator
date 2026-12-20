@@ -19,10 +19,12 @@ iverilog -g2012 -DSIM -DFUNCTIONAL -s power_tb -o "$out/measure.vvp" \
     "$NETLIST" test/power_tb.v
 for setting in "stopped uart_tx 0 1024" "waiting uart_tx 0 1024" \
                "uart uart_tx 1 5212" "spi spi_mode0 8 833" "pulses pulse_tx 8 4817" \
-               "delay delay 0 8192" "guard guard 0 4096" "single spi_mode0 8 833"; do
+               "delay delay 0 8192" "guard guard 0 4096" "single spi_mode0 8 833" \
+               "pin pin 0 4096" "capture capture 0 4096" "combined combined 0 4096" \
+               "ps2 ps2_rx 0 44000" "spi0 spi_mode0 8 833"; do
     read -r task program count cycles <<< "$setting"
     opts=("+$task")
-    if [[ "$task" == spi || "$task" == single ]]; then opts+=(+loopback); fi
+    if [[ "$task" == spi || "$task" == single || "$task" == spi0 ]]; then opts+=(+loopback); fi
     rows=$(python test/power_program.py "$program" "$out/image.hex")
     (cd "$out" && vvp measure.vvp "+rows=$rows" "+count=$count" "+cycles=$cycles" "${opts[@]}") > "$out/$task.sim" || { cat "$out/$task.sim"; exit 1; }
     for corner in "${corners[@]}"; do

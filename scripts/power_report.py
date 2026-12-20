@@ -36,7 +36,8 @@ def summarize(directory, corners):
                         [k.lower()+"_mW" for k in GROUPS[:-1]] +
                         ["internal_mW", "switching_mW", "leakage_mW", "total_mW"])
         for workload in ("stopped", "waiting", "uart", "spi", "pulses",
-                         "delay", "guard", "single"):
+                         "delay", "guard", "single", "pin", "capture",
+                         "combined", "ps2", "spi0"):
             for corner in corners:
                 pins, values = read_report(directory / f"{workload}-{corner}.rpt")
                 writer.writerow([workload, corner, pins] + [f"{v:.8f}" for v in values])

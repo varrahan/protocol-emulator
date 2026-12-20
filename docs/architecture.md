@@ -82,10 +82,29 @@ pulse directly. Reading status or peeking at a byte does not request one.
 The loader clock serves the nibble count, last loaded address, loaded
 flag and staging word. Each FIFO array has a separate write gate.
 
-The context clock stays active for armed WATCH and pulse capture
-operations, even during a predicate wait. An
-external-clock transfer still monitors synchronized edges. Only the
-logic that must act on an edge wakes the execution bank.
+An external-clock transfer still monitors synchronized edges. A waiting
+rule can be interrupted even when the execution and timing clocks are idle.
+
+### Watchdog and capture clocks
+
+Each channel has a dedicated integrated clock gate for the 16-bit
+`remaining` register. The watchdog clock opens for initialization, loading
+a nonzero deadline and every clock while the count is nonzero. An active
+count also supplies the edge needed to reload, disarm or cancel it. A
+pin-only WATCH with the counter already at zero needs no countdown clock.
+
+The context bank holds the WATCH descriptor and cause, ALU registers,
+capture state and transfer limits. It clocks on initialization, a relevant
+matched action, an armed capture or cancellation. A pending deadline
+alone leaves it idle. The pin and expiry comparisons are combinational.
+An interrupt wakes the context and execution banks on the triggering
+edge. If the two events coincide the pin handler wins.
+
+Rearming replaces the old count. A zero-timeout WATCH disables the
+deadline. STOP, CLEAR, reset, halt, fault and preemption cancel a running
+count. A completed pulse remains readable after a watchdog interrupt.
+An unfinished capture is cancelled. The host commands and program
+encoding are unchanged.
 
 ## Host port
 

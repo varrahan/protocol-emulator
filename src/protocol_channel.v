@@ -85,7 +85,8 @@ module protocol_channel (
     reg [7:0] abort_mask, abort_value, abort_pc, timeout_pc;
     reg [15:0] remaining;
     reg [1:0] cause;
-    wire armed = (|abort_mask) || (|remaining);
+    wire counting = |remaining;
+    wire armed = (|abort_mask) || counting;
     wire pin_event = (|abort_mask) &&
                      ((({prev,pins} ^ abort_value) & abort_mask) == 0);
     wire timeout = remaining == 1;
@@ -253,10 +254,28 @@ module protocol_channel (
             age <= age + 16'd1;
     end
 
-    // A sleeping predicate can still be interrupted or observe a capture.
+    // Only the countdown needs every edge of a deadline. A zero-timeout
+    // WATCH can still clear a live counter. A pin-only guard needs no ticks.
+    wire watchdog_clk;
+    wire watchdog_enable = initialize ||
+        (running && (counting || (watch && (|rule[47:32]))));
+    sg13cmos5l_lgcp_1 watchdog_gate (
+        .CLK(clk), .GATE(watchdog_enable), .GCLK(watchdog_clk)
+    );
+    always @(posedge watchdog_clk) begin
+        if (initialize || cancel)
+            remaining <= 0;
+        else if (watch)
+            remaining <= rule[47:32];
+        else
+            remaining <= remaining - 16'd1;
+    end
+
+    // A pending deadline alone must not clock the capture/ALU bank. The
+    // combinational event checks wake it on the exact cancellation edge.
     wire context_clk;
     wire context_enable = initialize || (running &&
-        (armed || measuring_armed || (!busy && matched && aux >= SAVE)));
+        (cancel || measuring_armed || (!busy && matched && aux >= SAVE)));
     sg13cmos5l_lgcp_1 context_gate (
         .CLK(clk), .GATE(context_enable), .GCLK(context_clk)
     );
@@ -283,12 +302,10 @@ module protocol_channel (
             abort_value <= 0;
             abort_pc <= 0;
             timeout_pc <= 0;
-            remaining <= 0;
             cause <= 0;
         end else if (running) begin
             if (preempt || invalid || halt_hit) begin
                 abort_mask <= 0;
-                remaining <= 0;
                 if (preempt)
                     cause <= pin_event ? 2'd1 : 2'd2;
             end else if (watch) begin
@@ -296,10 +313,8 @@ module protocol_channel (
                 abort_value <= rule[23:16];
                 abort_pc <= miss;
                 timeout_pc <= imm;
-                remaining <= rule[47:32];
                 cause <= 0;
-            end else if (|remaining)
-                remaining <= remaining - 16'd1;
+            end
         end
     end
 

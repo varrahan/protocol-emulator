@@ -87,6 +87,19 @@ class Board:
         raise AssertionError(f"timeout, host={self.host:02x}, pins={self.out:02x}, oe={self.oe:02x}")
 
 
+# Run first so a previous capture cannot mask unknown bits at power-up.
+@cocotb.test()
+async def capture_width_after_reset(dut):
+    """Read both raw width registers before CLEAR, START or capture can rewrite them."""
+    b = Board(dut)
+    await b.reset()
+    for lane in range(2):
+        await b.command(0, lane)
+        for nibble in range(4):
+            value = await b.command(1, 5 + nibble)
+            assert value == 0, (lane, nibble, value)
+
+
 @cocotb.test()
 async def host_driver_spi_loopback(dut):
     """Use the unmodified blocking loader and a wire from MOSI to MISO."""
@@ -1094,3 +1107,74 @@ async def timed_wait_interrupt(dut):
     assert await b.command(7, 6) == 13
     assert await b.command(7, 6) == 9
     assert await b.command(7, 14) == 2
+
+
+@cocotb.test()
+async def watchdog_reload_and_disarm(dut):
+    """Replace a live deadline, interrupt on the next cycle and disarm another."""
+    b = Board(dut)
+    await b.reset()
+    p = Program()
+    # The old deadline must still be far away when the replacement expires.
+    p.watch(timeout=16, on_timeout="bad")
+    p.emit("after", 3)
+    p.watch(timeout=1, on_timeout="handler")
+    p.emit(pins="--1-", op="push")
+    p.label("bad")
+    p.emit(op="halt")
+    p.label("handler")
+    p.emit(pins="---1")
+    p.watch(timeout=3, on_timeout="bad")
+    p.watch()
+    p.emit("after", 32, pins="---0")
+    p.label("wait")
+    p.emit("tx", hit="wait")
+    await b.load(0, p)
+    await b.command(1, 1)
+    await b.cycles(6)
+    assert b.oe == 0 and b.host & 0x10
+    await b.cycles()
+    assert b.oe == b.out == 1
+    await b.cycles(2 + 31)
+    assert b.oe == b.out == 1
+    await b.cycles()
+    assert b.oe == 1 and b.out == 0
+    assert await b.command(7, 14) == 0
+    assert await b.command(7, 13) == 0
+
+
+@cocotb.test()
+async def watchdog_and_capture(dut):
+    """Timeout preserves completed capture and cancels the unfinished one."""
+    b = Board(dut)
+    await b.reset()
+    p = Program()
+    p.capture(0)
+    p.watch(timeout=64, on_timeout="handler")
+    p.emit("tx", hit=2)
+    p.label("handler")
+    p.emit("captured", pins="--1-", hit="park", miss="missing")
+    p.label("missing")
+    p.emit(pins="---1")
+    p.label("park")
+    p.emit("tx", hit="park")
+    for lane in range(2):
+        await b.load(lane, p)
+    await b.command(1, 3)
+    await b.cycles(2)
+    dut.uio_in.value = 0x11
+    await b.cycles(13)
+    dut.uio_in.value = 0x10
+    await b.cycles(64-13)
+    assert b.oe == 0 and b.host & 0x30 == 0x30
+    await b.cycles()
+    assert b.oe == b.out == 2
+    await b.cycles()
+    assert b.oe == b.out == 0x12
+    dut.uio_in.value = 0
+    for lane in range(2):
+        await b.command(0, lane)
+        assert await b.command(7, 14) == 2
+        assert await b.command(1, 4) == (0 if lane else 4)
+        if not lane:
+            assert await b.command(1, 5) == 13

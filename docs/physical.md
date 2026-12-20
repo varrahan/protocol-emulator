@@ -9,13 +9,13 @@ for 60 MHz. See the [power comparison](power.md) and
 ## Post-route timing
 
 Each slack is the worst in its column in ns. The last two columns are
-the minima over the twelve integrated clock-gate enable inputs.
+the minima over the fourteen integrated clock-gate enable inputs.
 
 | Corner | Setup | Hold | Gate setup | Gate hold |
 | --- | ---: | ---: | ---: | ---: |
-| Fast, 1.32 V | +10.0641 | +0.1366 | +10.0641 | +0.4572 |
-| Typical, 1.20 V | +8.0095 | +0.3306 | +8.3709 | +0.8156 |
-| Slow, 1.08 V | +2.7357 | +0.6686 | +4.2764 | +1.4566 |
+| Fast, 1.32 V | +10.5912 | +0.1391 | +10.6722 | +0.4301 |
+| Typical, 1.20 V | +7.7531 | +0.3341 | +8.0883 | +0.7863 |
+| Slow, 1.08 V | +2.3100 | +0.6445 | +2.8558 | +1.3943 |
 
 These are all three configured corners for the nominal 1.20 V part. The
 fast standard cells use −40 °C and the matching fast SRAM view is −55 °C.
@@ -28,31 +28,44 @@ derates of 0.95/1.05 and 20% of the period for I/O delays. The extra
 implementation. Silicon, asynchronous metastability, pads, board loads
 and the complete external buses still require hardware evaluation.
 
-The limiting slow setup path runs from channel 0 SRAM output bit 55 to
-bit 0 of the phase counter (`sequencer.elapsed`). The fast hold path runs
-from `pin_meta[2]` to `pin_sync[2]`. The tool estimates 71.79 MHz for
-the limiting setup path. The supported target remains 60 MHz.
+The worst slow setup path runs from channel 1 SRAM output bit 51 to
+bit 2 of the TX FIFO head. The fast hold path runs from `host_meta[3]`
+to `host_sync[3]`. The tool estimates 69.66 MHz for the limiting setup path. This is lower
+than the previous 71.79 MHz estimate. The target remains 60 MHz.
 
 | Layout | Core utilization | Worst setup | Worst hold |
 | --- | ---: | ---: | ---: |
-| Previous revision 3, eight gates | 30.2547% | +2.2052 ns | +0.1330 ns |
-| First trial, execution and timing gates added | 30.4989% | +2.0089 ns | +0.1352 ns |
-| Final, FIFO control and loader state also gated | 30.4512% | +2.7357 ns | +0.1366 ns |
+| Shared countdown and context, twelve gates | 30.4512% | +2.7357 ns | +0.1366 ns |
+| Separate watchdog clocks, fourteen gates | 30.6312% | +2.3100 ns | +0.1391 ns |
 
-The programming interface is unchanged. During a side-by-side RTL run,
-the previous and current implementations produced identical host
-responses, output data and output enables on 195,666 rising edges across
-26 tests. The testbench starts low so that each clock gate samples reset
-before the first active edge. The simulation covers these inputs only.
+The programming interface remains at revision 3. A side-by-side RTL
+simulation compared the current design with `c15320e` over 582,885 rising
+edges in 33 tests. All host outputs, pin drives and enables matched, as
+did the two channels' PCs, countdowns, guard states, interrupt causes,
+capture flags and pulse widths. This comparison covers the simulated inputs.
+
+An initial mapping of the countdown change left three bits of the
+channel 1 pulse width unknown after reset in four-state gate simulation.
+It was rejected. The [capture module](../src/pulse_capture.v) now keeps
+the feedback computation separate from the synchronous clear. The first
+[regression test](../test/test.py) reads all 16 width bits on both channels
+immediately after reset. The corrected mapping passed all 31 functional
+tests before and after routing.
+Only the corrected layout is included in this comparison.
 
 ### Integrated clocks
 
-Host command decoding and input synchronization use the external
-clock. Each channel has six IHP `sg13cmos5l_lgcp_1` cells for the loader,
-two FIFO arrays, shared context, execution and timing banks. The execution
-clock also serves FIFO control. The clock tree retains the 75 µm buffer spacing of the eight-gate layout.
-[Clock behavior](architecture.md#execution-clock-gating) describes how
-events and pin transitions wake the banks.
+Each channel has seven IHP `sg13cmos5l_lgcp_1` cells for the loader, two
+FIFO arrays, shared context, execution, timing and watchdog registers.
+Host decoding and pin history use the parent clock. Clock tree buffer
+spacing remains 75 µm. The [watchdog description](architecture.md#watchdog-and-capture-clocks)
+explains how a pending interrupt wakes the channel.
+
+| Corner | Worst watchdog gate setup (ns) | Worst watchdog gate hold (ns) |
+| --- | ---: | ---: |
+| Fast | +10.7787 | +0.4301 |
+| Typical | +9.4878 | +0.7863 |
+| Slow | +5.9494 | +1.3943 |
 
 The timing summary can truncate its path list at 1,000 endpoints.
 [scripts/check_clocks.py](../scripts/check_clocks.py) reopens the final
@@ -66,10 +79,10 @@ the parent clock and gated branches remain timed normally.
 | --- | ---: |
 | Core area | 1,208,170 µm² |
 | Two SRAMs | 186,361 µm² |
-| Standard cells before fill | 181,542 µm² |
-| Instance utilization including macros | 30.45% |
+| Standard cells before fill | 183,717 µm² |
+| Instance utilization including macros | 30.63% |
 | Sequential standard cells | 987 |
-| Routed wire length | 500.5 mm |
+| Routed wire length | 513.2 mm |
 | Setup, hold, fanout, max slew and max capacitance violations | 0 |
 | Detailed routing errors, antenna violations and illegal overlaps | 0 |
 | Netgen LVS errors | 0 |
@@ -115,8 +128,10 @@ the checked-in view, or omit `--check` to regenerate it.
    illegal overlaps, and a post-route clock and timing check for every corner.
    It rejects missing corners, negative slack, slew, capacitance or fanout
    errors and residual unannotated nets after LibreLane filtering. In this
-   run the only filtered drivers were 65 clock-tree load outputs. These
-   checks compensate for the intermediate PDN and overlap error switches
+   run the 56 filtered drivers were 40 clock-tree load outputs and
+   16 unloaded outputs of the preserved capture feedback logic. Each of
+   those 16 nets has only a wire declaration and a driver in the netlist.
+   No loaded net or partially annotated driver remains. These checks compensate for the intermediate PDN and overlap error switches
    in the SRAM example. Netgen verifies the
    connections to the memory macros, treating their internals as black boxes.
 3. `make precheck` checks the packaged GDS with the Tiny Tapeout precheck,

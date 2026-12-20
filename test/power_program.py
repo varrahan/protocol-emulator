@@ -11,9 +11,16 @@ def program(name):
     if name == "delay":
         p.emit("after", 4096, pins="---1")
         p.emit("after", 4096, pins="---0", hit=0)
-    elif name == "guard":
-        p.watch(timeout=8192, on_timeout="expired")
-        p.emit("pins", pattern("---1"), op="cmp")
+    elif name in ("guard", "pin", "capture", "combined"):
+        if name in ("guard", "combined"):
+            p.watch(timeout=8192, on_timeout="expired")
+        if name == "pin":
+            p.watch(abort=pattern("1---"), on_abort="expired")
+        if name in ("capture", "combined"):
+            p.capture(0)
+            p.emit("pins", pattern("1---"), op="cmp")
+        else:
+            p.emit("pins", pattern("---1"), op="cmp")
         p.label("expired")
         p.emit(op="halt")
     else:
