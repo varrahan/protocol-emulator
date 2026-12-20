@@ -11,3 +11,13 @@ test/sim_build
 test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
+
+# Local Tiny Tapeout support tools, PDK and isolated Python environments
+/tt/
+/pdk/
+/.venv/
+/.venv-precheck/
+/.tools/
+__pycache__/
+/.pytest_cache/
+/test/output/

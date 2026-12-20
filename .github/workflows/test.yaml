@@ -25,6 +25,7 @@ jobs:
 
       - name: Run tests
         run: |
+          python -m pytest -q test/test_tools.py
           cd test
           make clean
           make
