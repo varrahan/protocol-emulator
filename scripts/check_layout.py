@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check the final physical reports, including both rails after stripe extension."""
+import csv
+import json
+import math
+from pathlib import Path
+
+run = Path("runs/wokwi")
+config = json.loads((run / "resolved.json").read_text())
+corners = config["STA_CORNERS"]
+required = {"nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C"}
+if not required.issubset(corners):
+    raise SystemExit(f"Missing required IHP corners: {required.difference(corners)}")
+if not 0 < float(config["CLOCK_PERIOD"]) <= 1000 / 60:
+    raise SystemExit("Layout must target at least 60 MHz")
+report, = run.glob("*-openroad-irdropreport/irdrop.rpt")
+for rail in ("VPWR", "VGND"):
+    if f"All shapes on net {rail} are connected." not in report.read_text():
+        raise SystemExit(f"{report} did not confirm connectivity of {rail}")
+
+with (run / "final/metrics.csv").open() as f:
+    metrics = dict(csv.reader(f))
+
+electrical = (
+    "design__max_slew_violation__count", "design__max_cap_violation__count",
+    "design__max_fanout_violation__count", "timing__unannotated_net_filtered__count",
+    "timing__setup_vio__count", "timing__hold_vio__count",
+)
+for name in (
+    "route__drc_errors", "antenna__violating__nets", "antenna__violating__pins",
+    "magic__illegal_overlap__count", "design__lvs_error__count",
+    "design__disconnected_pin__count", *electrical,
+):
+    if int(metrics[name]) != 0:
+        raise SystemExit(f"{name} = {metrics[name]}")
+if int(metrics["design__instance__count__macros"]) != 2:
+    raise SystemExit("Expected two SRAM macros")
+
+sta, = run.glob("*-openroad-stapostpnr")
+for corner in corners:
+    sdc = (sta / corner / "resolved.sdc").read_text()
+    # The final extracted run must use the actual target, not a stale clock.
+    period = next(line for line in sdc.splitlines() if line.startswith("create_clock "))
+    if not math.isclose(float(period.split("-period ")[1].split()[0]),
+                        float(config["CLOCK_PERIOD"]), abs_tol=0.00005):
+        raise SystemExit(f"{corner} clock differs from the configured period")
+    suffix = f"__corner:{corner}"
+    for name in electrical:
+        if int(metrics[name + suffix]) != 0:
+            raise SystemExit(f"{corner} {name} = {metrics[name + suffix]}")
+    for test in ("setup", "hold"):
+        value = float(metrics[f"timing__{test}__ws" + suffix])
+        if not math.isfinite(value) or value < 0:
+            raise SystemExit(f"{corner} invalid {test} slack")
+        print(f"{corner} worst {test} slack = {value:.4f} ns")
+print("Both rails connected. Routing, antenna, overlap, LVS and timing checks passed.")
+print("Run make precheck for full KLayout DRC.")

@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Blocking host port for CPython and MicroPython. Construct after chip reset."""
+try:
+    from time import sleep_us
+except ImportError:
+    from time import sleep
+
+    def sleep_us(us):
+        sleep(us / 1_000_000)
+
+
+RX_VALID = 1
+TX_READY = 2
+DONE = 4
+FAULT = 8
+FIFO_DEPTH = 8
+PIN_ABORT = 1
+TIMEOUT = 2
+
+
+class Emulator:
+    def __init__(self, write_bus, read_bus, delay=sleep_us, polls=1000):
+        self.write = write_bus
+        self.read = read_bus
+        self.delay = delay
+        self.polls = polls
+        self.req = 0
+
+    def command(self, code, data=0):
+        if self.req is None:
+            raise RuntimeError("Reset the chip and recreate the driver after timeout")
+        if not 0 <= code <= 7 or not 0 <= data <= 15:
+            raise ValueError("Invalid command or nibble")
+        payload = (code << 4) | data
+        self.write(self.req | payload)
+        self.delay(1)  # Allow the data and command pins to settle before REQ.
+        self.req ^= 128
+        self.write(self.req | payload)
+        for _ in range(self.polls):
+            self.delay(1)
+            if (self.read() & 128) == self.req:
+                # ACK and reply share an edge. Sample the settled reply again.
+                self.delay(1)
+                response = self.read()
+                if response & 64:
+                    raise RuntimeError("Command rejected", code, data)
+                return response & 15
+        self.req = None
+        raise RuntimeError("Host ACK timeout")
+
+    def status(self, channel):
+        if channel not in (0, 1):
+            raise ValueError("Channel must be 0 or 1")
+        return self.command(0, channel)
+
+    def load(self, channel, image):
+        if not isinstance(image, (bytes, bytearray)) or not 8 <= len(image) <= 2048 or len(image) % 8:
+            raise ValueError("Expected 1..256 complete big-endian rows")
+        if any(image[i] & 31 == 31 for i in range(6, len(image), 8)) and self.revision() < 3:
+            raise RuntimeError("This program needs protocol engine revision 3")
+        self.status(channel)
+        self.command(1, 0)
+        for byte in image:
+            self.command(2, byte >> 4)
+            self.command(2, byte & 15)
+        last = self.command(7, 9) | (self.command(7, 10) << 4)
+        if last + 1 != len(image) // 8 or not self.command(7, 11) & 8:
+            raise RuntimeError("Program length or readiness mismatch")
+
+    def revision(self):
+        return self.command(7, 15)
+
+    def pulse_width(self, channel):
+        """Return (cycles, saturated) or None. Read before rearming the capture."""
+        self.status(channel)
+        state = self.command(1, 4)
+        if not state & 4:
+            return None
+        width = sum(self.command(1, 5+i) << (4*i) for i in range(4))
+        return width, bool(state & 8)
+
+    def queue_levels(self, channel):
+        """Return TX and RX occupancy. Each reading is a separate snapshot."""
+        self.status(channel)
+        return self.command(7, 12), self.command(7, 13)
+
+    def event_status(self, channel):
+        """Return (last cause, armed, equal) from one debug snapshot."""
+        self.status(channel)
+        flags = self.command(7, 14)
+        return flags & 3, bool(flags & 4), bool(flags & 8)
+
+    def start(self, channel):
+        self.status(channel)
+        self.command(1, 1)
+
+    def start_both(self):
+        self.command(1, 3)
+
+    def stop(self, channel):
+        self.status(channel)
+        self.command(1, 2)
+
+    def send(self, channel, byte):
+        """Queue one byte. Return False if the TX FIFO is full."""
+        if not 0 <= byte <= 255:
+            raise ValueError("Expected one byte")
+        if not self.status(channel) & TX_READY:
+            return False
+        self.command(3, byte & 15)
+        self.command(4, byte >> 4)
+        return True
+
+    def receive(self, channel):
+        """Read the oldest received byte, or return None if the RX FIFO is empty."""
+        if self.status(channel) & RX_VALID:
+            return self.command(5) | (self.command(6) << 4)
+        return None
+
+
+def from_board(tt):
+    """Connect to an already selected, clocked Tiny Tapeout project."""
+    def write(value):
+        tt.ui_in = value
+
+    tt.uio_oe_pico = 0
+    tt.reset_project(True)
+    write(0)
+    sleep_us(10)
+    tt.reset_project(False)
+    sleep_us(10)
+    return Emulator(write, lambda: int(tt.uo_out))

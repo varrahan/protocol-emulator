@@ -16,12 +16,24 @@
   "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 20,
+  "//": "60 MHz, rounded down to a whole picosecond for timing margin.",
+  "CLOCK_PERIOD": 16.666,
+  "CTS_DISTANCE_BETWEEN_BUFFERS": 75,
+
+  "//": "Give the resizer extra headroom for the SRAM input transition limits.",
+  "PNR_SDC_FILE": "dir::pnr.sdc",
+  "SIGNOFF_SDC_FILE": "dir::signoff.sdc",
+
+  "//": "Buffer long routes to and from the two wide SRAMs.",
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 160,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 150,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 35,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 25,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.135,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.1,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
@@ -30,6 +42,64 @@
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
+
+  "//": "IHP SRAM power and verification follow TinyTapeout/ttihp-cmos5l-sram-example.",
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"
+    }
+  },
+  "MACROS": {
+    "RM_IHPSG13_1P_256x64_c2_bm_bist": {
+      "instances": {
+        "lane0.sram": {
+          "location": [
+            48.32,
+            3.78
+          ],
+          "orientation": "FS"
+        },
+        "lane1.sram": {
+          "location": [
+            902.56,
+            3.78
+          ],
+          "orientation": "FS"
+        }
+      },
+      "gds": [
+        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x64_c2_bm_bist.gds"
+      ],
+      "lef": [
+        "dir::RM_IHPSG13_1P_256x64_c2_bm_bist.lef"
+      ],
+      "lib": {
+        "*_typ_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_typ_1p20V_25C.lib"
+        ],
+        "*_fast_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_fast_1p32V_m55C.lib"
+        ],
+        "*_slow_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_slow_1p08V_125C.lib"
+        ]
+      }
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": [
+    "lane0.sram VPWR VGND VDD! VSS!",
+    "lane0.sram VPWR VGND VDDARRAY! VSS!",
+    "lane1.sram VPWR VGND VDD! VSS!",
+    "lane1.sram VPWR VGND VDDARRAY! VSS!"
+  ],
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "//": "PDN is connected after pdngen. Check final VPWR and VGND continuity and LVS.",
+  "ERROR_ON_PDN_VIOLATIONS": false,
+  "//": "Magic sees abstract SRAM blockages. Use TT precheck KLayout DRC on the real GDS.",
+  "RUN_MAGIC_DRC": false,
+  "ERROR_ON_ILLEGAL_OVERLAPS": false,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
@@ -58,7 +128,9 @@
   "IO_PIN_H_LENGTH": 2,
   "IO_PIN_V_LENGTH": 2,
 
-  "PDN_VPITCH": 50.0,
+  "PDN_VPITCH": 44.96,
+  "PDN_VSPACING": 3.52,
+  "PDN_VOFFSET": 6.15,
   "PDN_VWIDTH": 2.1,
 
   "//": "Clock",

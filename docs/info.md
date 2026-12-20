@@ -1,20 +1,21 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
-
 ## How it works
 
-Explain how your project works
+The chip runs two programmable serial interfaces. Each channel owns four bidirectional pins, a 256-entry table of 64-bit rules, four byte registers, a byte ALU, timers, a loop counter, shift registers and separate eight-byte transmit and receive FIFOs. Channel 0 uses uio[3:0] and channel 1 uses uio[7:4]. Local pin P0 is the low bit of each group.
+
+On each clock a channel can test a programmable pin abort and deadline in parallel with a normal rule. A pin abort takes priority over timeout, followed by the ordinary rule. Either event releases the channel pins and branches to its handler. A normal match can drive pins, shift bits, store or compare a byte, add or XOR data, and select a new rule. The clock target is 60 MHz. Serial rates depend on the program.
+
+Revision 3 adds autonomous two-phase transfers using an internal timer, external clock edges or a clock that can be stretched. A programmable pulse train uses one high time for each data bit value. A separate one-shot counter measures high or low pulses while the program runs. Command 7 with data 15 reports the revision. Use the matching host driver and assembler.
+
+The host drives a request toggle on ui[7], a command on ui[6:4] and a nibble on ui[3:0]. Set the payload before toggling request and hold it until uo[7] follows. Read uo[6] for rejection, uo[5:4] for running channels and uo[3:0] for the reply. Start with request low. Assert active-low reset with the clock running before use. Reset or deselection releases pins and invalidates both programs.
 
 ## How to test
 
-Explain how to use your project
+For a quick pin test, hold ui at zero during reset. After reset, send command 0 with data 0 to select channel 0, then command 1 with data 0 to clear it. Send each hexadecimal digit of `0000000000200000` in order as a separate command 2, including all leading zeros. Send command 1 with data 1. The first rule loops and drives uio[0] high. Check uo[4] is high. Send command 1 with data 2 to stop and release the pin.
+
+For SPI loopback, use the host driver in tools/host.py to load the spi_mode0 image, connect uio[1] to uio[2], queue 0xD5, start channel 0 and read back 0xD5. The repository includes the assembler, UART, SPI, I²C, PS/2 and pulse timing examples, the complete rule format and simulation tests.
+
+For PS/2 reception, load ps2_rx on channel 0 and start it with uio[0] as clock and uio[1] as data. The program listens for device-to-host frames and queues each byte with valid odd parity and a high stop bit. It leaves both lines released.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Use a Tiny Tapeout board with a running clock and a host to load a program after every reset. Disable the host's bidirectional output drivers before starting. Use pull-ups on I²C and PS/2 lines, with level shifting where needed for 3.3 V I/O. Use logic-level UART signals. A logic analyzer is useful for timing measurements.

@@ -91,7 +91,8 @@ and uio[4..7] on channel 1. Each image can run on either channel.
 
 | Image | Rows | Behavior |
 | --- | ---: | --- |
-| `uart_tx`, `uart_rx` | 6 each | 115200 baud 8N1 on P0, 521 clocks per bit. Use both channels for full duplex |
+| `uart_tx`, `uart_rx` | 6 TX, 8 RX | 115200 baud 8N1 on P0, 521 clocks per bit. Use both channels for full duplex |
+| `ps2_rx` | 16 | PS/2 device-to-host receiver. P0 clock, P1 data, both inputs |
 | `spi_mode0` to `spi_mode3` | 4 each | 5 MHz controller, one full-duplex byte per CS assertion |
 | `spi_query` | 5 | 3 MHz mode 0 controller. The sample offset is two clocks. Allow one additional clock between bytes for descriptor issue |
 | `spi_responder` | 14 | Mode 0 target. A0..A3 select 3C, A5, C3, 5A. Other commands return FF |
@@ -100,10 +101,17 @@ and uio[4..7] on channel 1. Each image can run on either channel.
 | `pulse_meter` | 7 | Capture a high pulse on P0, ignore pulses shorter than three clocks, return a 16-bit width low byte first |
 | `pulse_tx` | 3 | Emit a byte on P0 in 75-clock periods, 21 or 42 clocks high, MSB first |
 
+UART RX checks that the start bit is still low at its midpoint. A false
+start returns to idle. A low stop bit halts the receiver without queuing
+the byte.
+
 The I²C examples wait through clock stretching and publish 0 for success or
-1 for NACK. They assume a single controller and omit reads, arbitration and
-timeouts. Stop the channel through the host if the bus stays low. UART RX
-halts on a low stop bit. Both SPI targets monitor deselection and a 1 ms
+1 for NACK. After STOP, the program counts consecutive high SDA samples
+before the next write so the pull-up delay does not consume bus-free time.
+The examples assume a single controller and omit reads, arbitration and
+timeouts. Stop the channel through the host if the bus stays low.
+
+Both SPI targets monitor deselection and a 1 ms
 frame deadline in parallel with their ordinary rules. They release all
 four local pins on either event. The accumulator keeps its sum between
 frames until stopped, restarted, cleared or reset.
@@ -112,6 +120,20 @@ Each FIFO holds eight bytes. Check `chip.queue_levels(channel)` for TX and
 RX occupancy. A push beyond capacity faults the channel and releases its
 pins. Host software and external wiring can limit sustained throughput.
 The board adapter has not been exercised on fabricated hardware.
+
+## Receive PS/2 frames
+
+Run `python3 -m tools.assembler ps2_rx -o ps2_rx.bin` and load the image
+on either channel. Connect the device clock to P0 and data to P1. Use
+pull-ups and a level shifter for signals above the board's 3.3 V I/O level.
+Start the channel and read raw bytes with `chip.receive(channel)`.
+
+The program samples eight data bits LSB first on falling clock edges.
+Two branches track even and odd parity. Only frames with odd parity and
+a high stop bit reach the RX FIFO. A 65,535-clock deadline (about 1.09 ms
+at 60 MHz) returns the receiver to idle after an incomplete frame.
+The receiver leaves the bus released. Device commands and scan-code
+decoding are outside this example.
 
 ## Build settings
 
