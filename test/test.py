@@ -118,7 +118,7 @@ async def host_driver_spi_loopback(dut):
     @bridge
     def transact():
         h = Emulator(lambda x: port.__setitem__(0, x), lambda: port[1], delay)
-        assert h.revision() == 3
+        assert h.revision() == 4
         h.load(0, spi_controller().image())
         assert h.event_status(0) == (0, False, False)
         assert h.receive(0) is None
@@ -1178,3 +1178,65 @@ async def watchdog_and_capture(dut):
         assert await b.command(1, 4) == (0 if lane else 4)
         if not lane:
             assert await b.command(1, 5) == 13
+
+
+@cocotb.test()
+async def stopped_wakeup_boundary(dut):
+    """Keep pin debug live and sample the first edge immediately after START."""
+    b = Board(dut)
+    await b.reset()
+    p = Program()
+    p.emit("pins", pattern("---1", "---0"), pins="--1-", hit=1, miss=2)
+    p.emit(hit=1)
+    p.emit(pins="--0-", hit=2)
+    for lane in range(2):
+        await b.load(lane, p)
+
+    rng = random.Random(2701)
+    for k in range(32):
+        lane = k % 2
+        await b.command(0, lane)
+        for _ in range(11 + k):
+            dut.uio_in.value = rng.randrange(256)
+            dut.ui_in.value = b.req | rng.randrange(128)
+            await b.cycles()
+            assert b.oe == 0 and (b.host & 0xb0) == b.req
+        bits = rng.randrange(256)
+        dut.uio_in.value = bits
+        assert await b.command(7, 3) == (bits >> (lane * 4)) & 15
+
+        # Issue START or START_BOTH and place a rising edge across row zero.
+        # The earlier high must not be reused as the previous sample.
+        both = k % 3 == 0
+        mask = 0x11 if both else 1 << (lane * 4)
+        payload = 0x13 if both else 0x11
+        dut.ui_in.value = b.req | payload
+        dut.uio_in.value = 0x11
+        await b.cycles()
+        dut.ui_in.value = (b.req ^ 0x80) | payload
+        dut.uio_in.value = 0
+        await b.cycles()
+        assert (b.host & 0x80) == b.req
+        dut.uio_in.value = mask
+        await b.cycles()
+        assert (b.host & 0x80) == b.req
+        dut.uio_in.value = 0
+        await b.cycles()
+        b.req ^= 0x80
+        assert (b.host & 0xc0) == b.req and b.oe == 0
+        await b.cycles()
+        assert b.oe == b.out == mask * 2
+        for n in range(2):
+            await b.command(0, n)
+            await b.command(1, 2)
+        assert b.oe == 0
+
+    dut.ena.value = 0
+    dut.ui_in.value = 0
+    await b.cycles(2)
+    assert b.host == b.oe == 0
+    dut.ena.value = 1
+    b.req = 0
+    await b.cycles(2)
+    assert await b.command(7, 9) == 0
+    await b.command(1, 1, reject=True)

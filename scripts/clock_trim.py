@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Select the low-drive clock stages and verify the routed tree against the plan."""
+from collections import Counter, defaultdict
+from pathlib import Path
+import re
+
+# Delay stages are numbered from each source, starting at one. Keep
+# both ends at x2 so the primary net and register-tree roots stay intact.
+BYPASS_STAGES = {"PIN": (5, 10), "core_gate": (5, 10),
+                 "lane0.packet_gate": (5,), "lane1.packet_gate": (5,)}
+
+
+def read_tree(netlist):
+    """Return {name: (cell, driver, Q)} for the IHP clock network."""
+    sources = {"clk": "PIN"}
+    loads = {}
+    for cell, name, body in re.findall(
+        r"^ (?:sg13cmos5l_|RM_IHPSG13_)(\w+) (\S+)\s+\(([^;]+)\);",
+        netlist.replace("\\", ""), re.M
+    ):
+        if cell == "lgcp_1":
+            clock, output = "CLK", "GCLK"
+        elif cell.startswith("dfrbpq_"):
+            clock, output = "CLK", None
+        elif cell.startswith("1P_"):
+            clock, output = "A_CLK", None
+        elif name.startswith(("clkbuf_", "delaybuf_", "clkload")):
+            clock, output = "A", "X"
+        else:
+            continue
+        pins = dict(re.findall(r"\.(\w+)\(\s*([^\s)]+)\s*\)", body))
+        if name in loads:
+            raise ValueError(f"Duplicate clock instance {name}")
+        loads[name] = (cell, pins[clock], pins.get("Q"))
+        if output and not name.startswith("clkload"):
+            net = pins[output]
+            if net in sources:
+                raise ValueError(f"Multiple drivers on {net}")
+            sources[net] = name
+    return {n: (cell, sources[clk], q) for n, (cell, clk, q) in loads.items()}
+
+
+def plan(tree):
+    children = defaultdict(list)
+    for name, (cell, parent, _) in tree.items():
+        children[parent].append(name)
+        if name.startswith(("delaybuf_", "clkbuf_")):
+            expected = "buf_8" if parent == "PIN" and name.startswith("clkbuf_") else "buf_2"
+            if cell != expected:
+                raise ValueError(f"Unexpected pre-trim clock driver {name} ({cell})")
+    roots = [n for n in children["PIN"] if n.startswith("clkbuf_")]
+    if len(roots) != 1:
+        raise ValueError("Expected one primary x8 driver")
+
+    # Only cut serial balancing stages feeding register trees. In
+    # particular, never bypass a driver on the way to a gate or SRAM.
+    chains = {}
+    for name in tree:
+        if not name.startswith("clkbuf_regs_"):
+            continue
+        node = tree[name][1]
+        stages = []
+        while node.startswith("delaybuf_"):
+            if node in stages or len(children[node]) != 1:
+                raise ValueError(f"Expected a serial balancing chain at {node}")
+            stages.append(node)
+            node = tree[node][1]
+        if node in BYPASS_STAGES:
+            if node in chains or len(stages) <= max(BYPASS_STAGES[node]):
+                raise ValueError(f"Unexpected balancing chain on {node}")
+            chains[node] = stages[::-1]
+    if chains.keys() != BYPASS_STAGES.keys():
+        raise ValueError("Missing register clock chain")
+    bypass = {chains[root][stage-1] for root, stages in BYPASS_STAGES.items()
+              for stage in stages}
+    small = {n for chain in chains.values() for n in chain[1:-1]}
+
+    for name, (_, parent, _) in tree.items():
+        if not name.startswith(("clkbuf_", "delaybuf_")) or not children[name]:
+            continue
+        source = parent
+        seen = {name}
+        while source.startswith(("clkbuf_", "delaybuf_")):
+            if source in seen:
+                raise ValueError(f"Clock loop at {source}")
+            seen.add(source)
+            source = tree[source][1]
+        loads = children[name]
+        if name.startswith("delaybuf_"):
+            # Also reduce drive inside unbranched shared balancing runs.
+            if (source == "core_gate" and parent.startswith("delaybuf_")
+                    and len(loads) == 1 and loads[0].startswith("delaybuf_")):
+                small.add(name)
+            continue
+        if parent == "PIN":
+            continue
+        # Only the always-on and shared register trees get smaller
+        # internal buffers. Keep the branches driving the ICGs at x2.
+        if source == "PIN" and len(loads) <= 4:
+            small.add(name)
+        if source == "core_gate" and "_regs" in name and len(loads) <= 4:
+            small.add(name)
+
+        outputs = [tree[t] for t in loads if not t.startswith("clkload")]
+        if not outputs or not all(cell.startswith("dfrbpq_") for cell, _, _ in outputs):
+            continue
+        limit = 6 if source.endswith(".packet_gate") else 5
+        if len(loads) <= limit:
+            small.add(name)
+    small -= bypass
+    return sorted(bypass), sorted(small)
+
+
+def write_plan(netlist, directory):
+    bypass, small = plan(read_tree(Path(netlist).read_text()))
+    for filename, names in (("bypass.txt", bypass), ("resize.txt", small)):
+        (Path(directory) / filename).write_text("".join(name + "\n" for name in names))
+
+
+def verify(before, after):
+    """Require exactly the planned substitutions and bypasses."""
+    bypass, small = plan(before)
+    expected = before.copy()
+    for name in bypass:
+        del expected[name]
+    for name, (cell, driver, q) in expected.items():
+        if driver in bypass:
+            driver = before[driver][1]
+        expected[name] = ("buf_1" if name in small else cell, driver, q)
+    if expected != after:
+        bad = sorted(n for n in expected.keys() | after.keys() if expected.get(n) != after.get(n))
+        raise ValueError(f"Unplanned clock tree changes at {bad[:5]}")
+    return Counter(cell for cell, _, _ in after.values() if cell.startswith("buf_"))

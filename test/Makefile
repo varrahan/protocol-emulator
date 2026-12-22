@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(CURDIR)/../src
-PROJECT_SOURCES = project.v protocol_channel.v serial_transfer.v pulse_capture.v sram_bb.v
+PROJECT_SOURCES = project.v protocol_channel.v packet_engine.v serial_transfer.v pulse_capture.v sram_bb.v
 
 # Same IHP functional model in RTL and netlist simulations.
 VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
@@ -51,9 +51,9 @@ VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test
+COCOTB_TEST_MODULES = test,packet_checks,field_checks
 ifneq ($(GATES),yes)
-COCOTB_TEST_MODULES = test,power_checks
+COCOTB_TEST_MODULES = test,packet_checks,field_checks,power_checks
 endif
 
 # include cocotb's make rules to take care of the simulator setup

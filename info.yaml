@@ -3,7 +3,7 @@ project:
   title: "Protocol Emulator"
   author: "varrahan"
   discord: ""
-  description: "Two programmable serial engines with autonomous transfers, pulse capture and event matching"
+  description: "Dual programmable serial and packet engines with CRC, line coding, frame buffers and event matching"
   language: "Verilog"
   clock_hz: 60000000
   tiles: "8x4"
@@ -11,6 +11,7 @@ project:
   source_files:
     - "project.v"
     - "protocol_channel.v"
+    - "packet_engine.v"
     - "serial_transfer.v"
     - "pulse_capture.v"
     - "sram_bb.v"

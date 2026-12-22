@@ -68,6 +68,102 @@ class Program:
         self.rows.append((pc+1 if hit is None else hit, 0,
                           fields | (1 << 12) | (WATCH << 8) | (kind << 1)))
 
+    # Revision 4 packet commands share the extended descriptor escape.
+    # Byte addresses count from the bottom of the channel's 2 KiB SRAM.
+    def _packet(self, op, fields=0, *, flag=False, hit=None, address=None, count=0):
+        if address is not None:
+            check(address, 11)
+            check(count, 11)
+            if address + count > 2048:
+                raise ValueError("packet crosses end of SRAM")
+            fields |= address << 13
+        self._extended(7, hit, fields | (op << 4) | check(flag, 1))
+
+    def link(self, mode, *, period=None, msb=False, invert=False, stuff=None,
+             sync=None, turnaround=120, collision=False, hit=None):
+        """Set line coding. Framed modes add sync, checks and termination."""
+        raw = ("nrz", "nrzi", "manchester", "external")
+        framed = {"usb": 1, "ethernet": 2, "sni": 3}
+        kind = framed[mode] if mode in framed else raw.index(mode)
+        fixed = 40 if mode == "usb" else 6
+        if period is None:
+            period = fixed
+        if stuff is None:
+            stuff = 6 if mode == "usb" else 0
+        if period < 4 or (kind == 2 and period % 2) or (stuff and kind != 1):
+            raise ValueError("invalid line period or stuffing mode")
+        if collision and kind != 3:
+            raise ValueError("collision detection uses external clock mode")
+        if mode in framed and (msb or invert or period != fixed or sync is not None or
+                               (mode == "usb" and (stuff != 6 or turnaround < 80))):
+            raise ValueError("invalid framed link parameters")
+        self._packet(0, (kind << 13) | ((mode in framed) << 15) |
+                     (check(msb, 1) << 16) | (check(invert, 1) << 17) |
+                     (check(stuff, 3) << 18) | (check(period, 8) << 21) |
+                     ((sync is not None) << 29) | (check(sync or 0, 8) << 30) |
+                     (check(turnaround, 8) << 38) | (check(collision, 1) << 46), hit=hit)
+
+    def crc(self, width=0, taps=0, seed=0, xorout=0, residue=0):
+        """Set right-shifting CRC parameters, in serial feedback order."""
+        if not 0 <= width <= 32:
+            raise ValueError("CRC width must be 0..32")
+        for v in (taps, seed, xorout, residue):
+            check(v, width)
+        if width and not taps >> (width-1):
+            raise ValueError("reflected polynomial must include its highest bit")
+        self._packet(1, (width << 45) | (taps << 13))
+        for op, value in enumerate((seed, xorout, residue), 2):
+            self._packet(op, value << 13)
+
+    def receive_packet(self, address, capacity, *, hit=None):
+        """Receive to SRAM. Capacity includes the on-wire CRC, excluding sync and PID."""
+        if not capacity:
+            raise ValueError("empty receive buffer")
+        self._packet(5, capacity << 24, address=address, count=capacity, hit=hit)
+
+    def send_packet(self, address, length=None, *, pid=0, hit=None):
+        """Use length=None to reuse a successful reception at this address."""
+        dynamic_pid = pid == "tx"
+        p = 0 if dynamic_pid else check(pid, 8)
+        if p and ((p >> 4) ^ (p & 15) != 15 or not p & 3):
+            raise ValueError("invalid USB PID")
+        n = 0 if length is None else length
+        self._packet(6, (n << 24) | (p << 35) | (dynamic_pid << 43),
+                     address=address, count=n, flag=length is None, hit=hit)
+
+    def store_packet(self, address, data=None, *, hit=None):
+        """Write TX to one byte, or a four-byte literal in increasing address order."""
+        if data is None:
+            self._packet(7, address=address, count=1, flag=True, hit=hit)
+        else:
+            if not isinstance(data, (bytes, bytearray)) or len(data) != 4:
+                raise ValueError("literal must be four bytes")
+            self._packet(7, int.from_bytes(data, "little") << 24, address=address,
+                         count=4, hit=hit)
+
+    def read_packet(self, address, *, hit=None):
+        """Read one SRAM byte to the ordinary RX register."""
+        self._packet(8, address=address, count=1, hit=hit)
+
+    def fill_packet(self, address, length, *, hit=None):
+        """Block until length bytes have been consumed from the host TX queue."""
+        if not length:
+            raise ValueError("empty fill")
+        self._packet(9, length << 24, address=address, count=length, hit=hit)
+
+    def drain_packet(self, address, length=None, *, hit=None):
+        """Publish a validated payload, or explicitly copy a fixed byte range."""
+        if length == 0:
+            raise ValueError("empty drain")
+        n = 0 if length is None else length
+        self._packet(10, n << 24, address=address, count=n,
+                     flag=length is None, hit=hit)
+
+    def packet_meta(self, field, *, hit=None):
+        """Read a metadata byte to RX. Packet commands otherwise return zero or status."""
+        n = ("status", "length", "length_hi", "pid", "valid", "base", "base_hi").index(field)
+        self._packet(11, n << 13, hit=hit)
+
     def transfer(self, first=1, second=1, *, bits=8, clock=None, tx=None, rx=None,
                  mode=0, lsb=False, source="timer", select=None, sample_delay=0,
                  open_drain=False, release=False, finish_on_sample=False, hit=None):
@@ -204,6 +300,10 @@ class Program:
                     raise ValueError("dispatch base overlaps mask")
                 address(target | mask)
             words.append((target << 56) | (address(miss) << 48) | payload)
+        for word in words:
+            if (word >> 8) & 31 == 31 and (word & 14) == 14 and 5 <= (word >> 4) & 15 <= 10:
+                if ((word >> 13) & 2047) < 8*len(words):
+                    raise ValueError("packet overlaps instruction rows")
         return words
 
     def image(self):

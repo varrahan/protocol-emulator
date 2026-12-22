@@ -1,21 +1,25 @@
 # IHP physical design for revision 3
 
-The 8 × 4 tile outline is 1724.16 × 710.64 µm. This is a local WSL
-build for `ttihp27a` on `ihp-sg13cmos5l` using LibreLane 3.1.0rc1.
-The clock period is 16.666 ns, rounded down to the nearest picosecond
-for 60 MHz. See the [power comparison](power.md) and
+For the latest revision 4 layout, see [packet bank and clock trimming results](packet-banks.md).
+
+The 8 × 4 tile outline is 1724.16 × 710.64 µm. This local WSL build
+targets `ttihp27a` on `ihp-sg13cmos5l` using LibreLane 3.1.0rc1.
+The period is 16.666 ns, rounded down to the nearest picosecond for
+60 MHz. See the [power comparison](power.md) and
 [programming reference](architecture.md).
 
 ## Post-route timing
 
-Each slack is the worst in its column in ns. The last two columns are
-the minima over the fourteen integrated clock-gate enable inputs.
+All three configured PVT corners pass. There are zero setup and hold
+violations and zero total negative slack at each corner. All slacks
+below are in ns. Gate values are minima over 15 integrated gates,
+including the shared gate.
 
 | Corner | Setup | Hold | Gate setup | Gate hold |
 | --- | ---: | ---: | ---: | ---: |
-| Fast, 1.32 V | +10.5912 | +0.1391 | +10.6722 | +0.4301 |
-| Typical, 1.20 V | +7.7531 | +0.3341 | +8.0883 | +0.7863 |
-| Slow, 1.08 V | +2.3100 | +0.6445 | +2.8558 | +1.3943 |
+| Fast, 1.32 V | +9.9491 | +0.0385 | +10.7609 | +0.3551 |
+| Typical, 1.20 V | +7.3508 | +0.2505 | +7.9350 | +0.6797 |
+| Slow, 1.08 V | +1.6786 | +0.5868 | +2.6400 | +1.2312 |
 
 These are all three configured corners for the nominal 1.20 V part. The
 fast standard cells use −40 °C and the matching fast SRAM view is −55 °C.
@@ -28,44 +32,57 @@ derates of 0.95/1.05 and 20% of the period for I/O delays. The extra
 implementation. Silicon, asynchronous metastability, pads, board loads
 and the complete external buses still require hardware evaluation.
 
-The worst slow setup path runs from channel 1 SRAM output bit 51 to
-bit 2 of the TX FIFO head. The fast hold path runs from `host_meta[3]`
-to `host_sync[3]`. The tool estimates 69.66 MHz for the limiting setup path. This is lower
-than the previous 71.79 MHz estimate. The target remains 60 MHz.
+The worst slow setup path runs from `lane1.sram/A_DOUT[45]` to
+`lane1.txq.wr[2]`. The limiting setup path gives a tool estimate
+of 66.72 MHz. The verified target remains 60 MHz.
+
+**The minimum hold slack is 38.5 ps.** The worst path starts at
+`pin_sync[3]` and ends at `lane0.capture.prev[3]` on the shared clock.
+The [initial trial](always-on.md) had three fast-corner hold violations,
+with a worst slack of −75.5 ps. The
+[configuration](../src/config.json) enables
+`RUN_POST_GRT_RESIZER_TIMING` with a
+`GRT_RESIZER_HOLD_SLACK_MARGIN` of 0.18 ns. The resizer added 127 hold buffers
+after global routing. This margin guides repair. The final signoff
+constraints are identical to those of the fourteen-gate tree.
+Recheck all corners after any routing or clock-tree change.
 
 | Layout | Core utilization | Worst setup | Worst hold |
 | --- | ---: | ---: | ---: |
 | Shared countdown and context, twelve gates | 30.4512% | +2.7357 ns | +0.1366 ns |
-| Separate watchdog clocks, fourteen gates | 30.6312% | +2.3100 ns | +0.1391 ns |
-
-The programming interface remains at revision 3. A side-by-side RTL
-simulation compared the current design with `c15320e` over 582,885 rising
-edges in 33 tests. All host outputs, pin drives and enables matched, as
-did the two channels' PCs, countdowns, guard states, interrupt causes,
-capture flags and pulse widths. This comparison covers the simulated inputs.
-
-An initial mapping of the countdown change left three bits of the
-channel 1 pulse width unknown after reset in four-state gate simulation.
-It was rejected. The [capture module](../src/pulse_capture.v) now keeps
-the feedback computation separate from the synchronous clear. The first
-[regression test](../test/test.py) reads all 16 width bits on both channels
-immediately after reset. The corrected mapping passed all 31 functional
-tests before and after routing.
-Only the corrected layout is included in this comparison.
+| Separate watchdog clocks, fourteen gates, original tree | 30.6312% | +2.3100 ns | +0.1391 ns |
+| Same fourteen gates, ×2 tree with one ×8 input | 29.8868% | +2.3580 ns | +0.1110 ns |
+| Shared parent gate and hold repair, fifteen gates | 29.9556% | +1.6786 ns | +0.0385 ns |
 
 ### Integrated clocks
 
-Each channel has seven IHP `sg13cmos5l_lgcp_1` cells for the loader, two
-FIFO arrays, shared context, execution, timing and watchdog registers.
-Host decoding and pin history use the parent clock. Clock tree buffer
-spacing remains 75 µm. The [watchdog description](architecture.md#watchdog-and-capture-clocks)
-explains how a pending interrupt wakes the channel.
+The [clock tree study](clock-study.md) identified oversized drivers on
+the ungated tree and the two SPI timing branches. [LibreLane](../src/config.json)
+builds the tree with `sg13cmos5l_buf_2` for both the root and buffer list.
+After CTS, [Project.SizeClockInput](../librelane_plugin_clock.py) runs
+[clock_input.tcl](../scripts/clock_input.tcl) before timing repair.
+It finds the main CTS buffer directly connected to the clock port and
+replaces it with `sg13cmos5l_buf_8`, then legalizes placement and writes
+the updated physical and Verilog views. The separate delay chain stays
+at ×2. Setting the global root to ×8 would also enlarge gated branches.
 
-| Corner | Worst watchdog gate setup (ns) | Worst watchdog gate hold (ns) |
-| --- | ---: | ---: |
-| Fast | +10.7787 | +0.4301 |
-| Typical | +9.4878 | +0.7863 |
-| Slow | +5.9494 | +1.3943 |
+The final netlist has one ×8 and 461 ×2 CTS and delay buffers. The
+primary port drives two buffer inputs and three antenna diodes, five
+loads against a limit of eight. The [layout check](../scripts/check_layout.py)
+verifies the buffer strengths after routing. Buffer spacing is 75 µm.
+
+Each channel has seven IHP `sg13cmos5l_lgcp_1` cells for the loader,
+two FIFO arrays, shared context, execution, timing and watchdog.
+The [shared gate](architecture.md#shared-clock-gate) supplies both
+local trees, both SRAM clock ports, the previous pin samples and the
+host response bank. The host bus and pin synchronizers remain on the
+incoming clock.
+
+| Corner | Shared gate setup | Shared gate hold | Worst watchdog setup | Worst watchdog hold |
+| --- | ---: | ---: | ---: | ---: |
+| Fast | +11.5736 | +2.1275 | +11.2600 | +0.3551 |
+| Typical | +10.7016 | +3.4500 | +10.1090 | +0.6797 |
+| Slow | +8.8096 | +5.8158 | +6.0667 | +1.2312 |
 
 The timing summary can truncate its path list at 1,000 endpoints.
 [scripts/check_clocks.py](../scripts/check_clocks.py) reopens the final
@@ -79,10 +96,10 @@ the parent clock and gated branches remain timed normally.
 | --- | ---: |
 | Core area | 1,208,170 µm² |
 | Two SRAMs | 186,361 µm² |
-| Standard cells before fill | 183,717 µm² |
-| Instance utilization including macros | 30.63% |
+| Standard cells before fill | 175,554 µm² |
+| Instance utilization including macros | 29.96% |
 | Sequential standard cells | 987 |
-| Routed wire length | 513.2 mm |
+| Routed wire length | 504.8 mm |
 | Setup, hold, fanout, max slew and max capacitance violations | 0 |
 | Detailed routing errors, antenna violations and illegal overlaps | 0 |
 | Netgen LVS errors | 0 |
@@ -92,6 +109,23 @@ The table uses `design__instance__utilization`. The TT summary has a
 separate logic utilization statistic. Wire length and clock skew constrain
 the design even with substantial free area. The original [tile study](expansion.md)
 and [hardware study](hardware-study.md) predate this integration.
+
+### Functional coverage
+
+A side-by-side RTL regression ran the prior and current designs over
+585,498 active comparison cycles in 35 tests. Host outputs, pin drives,
+enables and both channels' PCs, counters, guard states, interrupt causes,
+capture status, pulse widths, queue depths, markers, fault and done
+flags matched at the sampled edges. These checks cover the inputs exercised by the
+[RTL tests](../test/README.md).
+
+The host and assembler suite passed 66 tests. All 32 functional tests
+passed on both the synthesized netlist and the packaged routed netlist,
+including a test for the first pin edge after START. Three additional
+RTL tests count gated clock edges. A separate request-phase sweep
+compared host and pin responses for all 128 command payloads at 32
+offsets within the clock period. All 4,096 responses matched the
+previous layout with the usual third-edge acknowledgment.
 
 ## SRAM integration
 
@@ -123,16 +157,17 @@ the checked-in view, or omit `--check` to regenerate it.
    spans the memories. The step adds 35 VPWR and 35 VGND stripes over each
    memory. The final IR report confirms all shapes on both nets connected.
    The intermediate violation count remains in the aggregate metrics.
+   The final model reports worst drops of 76.0 µV on VPWR and 95.1 µV
+   on VGND. These are layout estimates for the modeled loads.
 2. `make check-layout`, also run by `make harden`, enforces final connectivity,
    two macro instances, zero LVS errors, routing and antenna checks, no
    illegal overlaps, and a post-route clock and timing check for every corner.
    It rejects missing corners, negative slack, slew, capacitance or fanout
-   errors and residual unannotated nets after LibreLane filtering. In this
-   run the 56 filtered drivers were 40 clock-tree load outputs and
-   16 unloaded outputs of the preserved capture feedback logic. Each of
-   those 16 nets has only a wire declaration and a driver in the netlist.
-   No loaded net or partially annotated driver remains. These checks compensate for the intermediate PDN and overlap error switches
-   in the SRAM example. Netgen verifies the
+   errors and residual unannotated nets after LibreLane filtering. Each corner
+   listed 61 driver exclusions. Checking the flat netlist confirmed 40
+   clock-tree dummy outputs and 21 unloaded logic outputs. No loaded
+   net remained unannotated. These checks compensate for the intermediate
+   PDN and overlap error switches in the SRAM example. Netgen verifies the
    connections to the memory macros, treating their internals as black boxes.
 3. `make precheck` checks the packaged GDS with the Tiny Tapeout precheck,
    including the IHP KLayout design rules. The SRAM example disables Magic

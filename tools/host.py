@@ -56,8 +56,12 @@ class Emulator:
     def load(self, channel, image):
         if not isinstance(image, (bytes, bytearray)) or not 8 <= len(image) <= 2048 or len(image) % 8:
             raise ValueError("Expected 1..256 complete big-endian rows")
-        if any(image[i] & 31 == 31 for i in range(6, len(image), 8)) and self.revision() < 3:
-            raise RuntimeError("This program needs protocol engine revision 3")
+        needed = 1
+        for i in range(6, len(image), 8):
+            if image[i] & 31 == 31:
+                needed = max(needed, 4 if image[i+1] & 14 == 14 else 3)
+        if needed > 1 and self.revision() < needed:
+            raise RuntimeError("This program needs protocol engine revision %d" % needed)
         self.status(channel)
         self.command(1, 0)
         for byte in image:
@@ -69,6 +73,40 @@ class Emulator:
 
     def revision(self):
         return self.command(7, 15)
+
+    def packet_status(self, channel):
+        """Return error code, received size and busy flag. Read at a stable program boundary."""
+        self.status(channel)
+        code = self.command(1, 9)
+        n = self.command(1, 10) | (self.command(1, 11) << 4)
+        hi = self.command(1, 12)
+        return code, n | ((hi & 7) << 8), bool(hi & 8)
+
+    def send_bytes(self, channel, data):
+        """Pump a program's fill_packet. A timeout leaves the prefix queued."""
+        for byte in data:
+            for _ in range(self.polls):
+                if self.send(channel, byte):
+                    break
+                if self.status(channel) & (DONE | FAULT):
+                    raise RuntimeError("Engine stopped during fill")
+            else:
+                raise RuntimeError("TX FIFO stalled")
+
+    def receive_bytes(self, channel, count):
+        """Read a packet that a program explicitly publishes with drain_packet."""
+        result = bytearray()
+        for _ in range(count):
+            for _ in range(self.polls):
+                byte = self.receive(channel)
+                if byte is not None:
+                    result.append(byte)
+                    break
+                if self.status(channel) & FAULT:
+                    raise RuntimeError("Engine fault during drain")
+            else:
+                raise RuntimeError("RX FIFO stalled")
+        return bytes(result)
 
     def pulse_width(self, channel):
         """Return (cycles, saturated) or None. Read before rearming the capture."""

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# A global top-N report misses noncritical repairs. Probe each delay
+# cell separately and ask for the tightest path through its output.
+read_liberty $::env(CELLS)
+read_liberty $::env(MEMORY)
+read_verilog $::env(NETLIST)
+link_design tt_um_varrahan_protocol_emulator
+read_spef $::env(PARASITICS)
+read_sdc $::env(CONSTRAINTS)
+if {[info exists ::env(HOLD_MASK)]} {
+    read_sdf $::env(HOLD_MASK)
+    report_worst_slack -min -digits 6
+    # New short paths can bypass all existing repair cells. Record
+    # register data pin margins for the final selection at each corner.
+    if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf}} {
+        foreach pin [get_pins */D] {
+            puts "D_MARGIN [get_full_name $pin] [get_property $pin slack_min] [get_property $pin slack_max]"
+        }
+    }
+    foreach pin [get_pins hold*/X] {
+        puts "ARC [get_full_name $pin] [get_property $pin slack_min]"
+    }
+    exit
+}
+report_worst_slack -min -digits 6
+# A delay can feed several paths, including paths other than the
+# worst one in the individual report. Record every possible endpoint.
+if {[info exists ::env(HOLD_DESTINATIONS)]} {
+    foreach pin [get_pins hold*/X] {
+        set ends {}
+        foreach sink [get_fanout -from $pin -flat -endpoints_only -trace_arcs all] {
+            lappend ends [get_full_name $sink]
+        }
+        puts "SINKS [get_full_name $pin] [join [lsort -unique $ends]]"
+    }
+}
+foreach pin [get_pins hold*/X] {
+    puts "PROBE [get_full_name $pin]"
+    report_checks -through $pin -path_delay min -group_path_count 1 -sort_by_slack \
+        -format full_clock -fields {input_pin} -digits 6 -no_line_splits
+}
+exit

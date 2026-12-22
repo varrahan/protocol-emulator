@@ -7,7 +7,7 @@
 module protocol_channel (
     input  wire       clk, reset,
     input  wire [3:0] pins, prev,
-    output reg  [3:0] drive, oe,
+    output wire [3:0] drive, oe,
     input  wire [2:0] cmd,
     input  wire [3:0] data,
     input  wire       request, start_pair, peer,
@@ -66,7 +66,18 @@ module protocol_channel (
             partial <= {partial[55:0], data};
     end
 
-    wire [63:0] rule;
+    // The packet engine borrows the one SRAM port while the PC is parked.
+    // Suppress instruction decode for packet bytes (including unknown data).
+    wire [63:0] ram;
+    wire packet_busy, packet_done, packet_bad, packet_sleep;
+    wire [7:0] resume_pc, packet_result, packet_data;
+    wire [10:0] packet_size, packet_addr;
+    wire [3:0] packet_status, line_drive, line_oe;
+    wire packet_rd, packet_wr, packet_take, packet_give, line_owner;
+    wire [63:0] rule = packet_busy ? {resume_pc, 56'h001f0e} : ram;
+    reg [3:0] local_drive, local_oe;
+    assign drive = line_owner ? line_drive : local_drive;
+    assign oe = line_owner ? line_oe : local_oe;
     wire [7:0] hit = rule[63:56];
     wire [7:0] miss = rule[55:48];
     wire invert = rule[47];
@@ -98,7 +109,8 @@ module protocol_channel (
     wire [2:0] kind = imm[3:1];
     wire arm_capture = extended && kind == 3;
     wire read_capture = extended && kind == 5;
-    wire transfer = extended && kind != 3 && kind != 5;
+    wire packet = extended && kind == 7;
+    wire transfer = extended && kind != 3 && kind != 5 && kind != 7;
     wire [1:0] ck_pin = rule[20:19];
     wire [1:0] tx_pin = rule[18:17];
     wire [1:0] rx_pin = rule[16:15];
@@ -133,6 +145,10 @@ module protocol_channel (
                    6: reply = width[7:4];
                    7: reply = width[11:8];
                    8: reply = width[15:12];
+                   9: reply = packet_status;
+                   10: reply = packet_size[3:0];
+                   11: reply = packet_size[7:4];
+                   12: reply = {packet_busy, packet_size[10:8]};
                    default: reject = 1;
                endcase
             2: reject = running || full;
@@ -156,7 +172,7 @@ module protocol_channel (
                    12: reply = tx_used;
                    13: reply = rx_used;
                    14: reply = {equal, armed, cause};
-                   15: reply = 4'd3;  // protocol engine revision
+                   15: reply = 4'd4;  // protocol engine revision
                    default: reject = 1;
                endcase
         endcase
@@ -180,21 +196,30 @@ module protocol_channel (
     // The entire descriptor, including the nominal miss byte, is data.
     // Park PC and hold the SRAM output while a transfer is in flight.
     wire matched = control || (predicate ^ invert);
-    wire parked = transfer && !finished;
+    wire parked = (transfer && !finished) || (packet && !packet_done);
     wire fetch = preempt || (!parked && (matched || miss != pc));
     wire [7:0] match_addr = (aux == DISPATCH) ? (hit | (rx & imm)) : hit;
     wire [7:0] successor = preempt ? handler : (matched ? match_addr : miss);
-    wire [7:0] address = write_word ? write_addr : (running ? successor : 8'd0);
+    wire access_packet = packet_busy && !packet_done && !preempt && running && !stop && !clear;
+    wire [7:0] address = access_packet ? packet_addr[10:3] :
+                         write_word ? write_addr : (running ? successor : 8'd0);
+    wire mem_write = write_word || (access_packet && packet_wr && !reset);
+    wire [63:0] mem_data = access_packet ? {8{packet_data}} : {partial, data};
+    wire [63:0] byte_mask;
+    genvar bank;
+    generate for (bank=0; bank<8; bank=bank+1) begin : byte_enables
+        assign byte_mask[bank*8+:8] = {8{!access_packet || packet_addr[2:0] == bank}};
+    end endgenerate
 
     // Disabled cycles use the zero-access MEN=REN=WEN=0 combination
     // characterized by the IHP memory. DOUT holds its last fetched row.
-    wire read_word = start || (running && fetch);
+    wire read_word = start || (running && fetch) || (access_packet && packet_rd);
     // The first read at START primes row zero. The register holding the
     // current address advances in lockstep with the synchronous SRAM.
     RM_IHPSG13_1P_256x64_c2_bm_bist sram (
-        .A_CLK(clk), .A_ADDR(address), .A_DIN({partial, data}), .A_DOUT(rule),
-        .A_MEN(read_word || write_word), .A_WEN(write_word),
-        .A_REN(read_word), .A_DLY(1'b1), .A_BM(64'hffffffffffffffff),
+        .A_CLK(clk), .A_ADDR(address), .A_DIN(mem_data), .A_DOUT(ram),
+        .A_MEN(read_word || mem_write), .A_WEN(mem_write),
+        .A_REN(read_word), .A_DLY(1'b1), .A_BM(byte_mask),
         .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0),
         .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0), .A_BIST_ADDR(8'b0),
         .A_BIST_DIN(64'b0), .A_BIST_BM(64'b0)
@@ -218,12 +243,39 @@ module protocol_channel (
     wire invalid = preempt ? (handler > last) :
         (matched ? ((!halt_hit && match_addr > last) ||
                     (aux == PULL && !tx_valid) || (aux == PUSH && rx_full && !pop) ||
-                    (transfer && malformed) || (read_capture && !capture_ready)) :
+                    (packet && packet_bad) || (transfer && malformed) || (read_capture && !capture_ready)) :
                    (miss > last));
     wire commit = running && !stop && !clear && !invalid && !preempt &&
                   !halt_hit && !control && matched;
     wire cancel = !running || invalid || halt_hit || preempt;
     wire initialize = reset || clear || start || stop;
+    wire packet_clk;
+    wire packet_issue = running && packet && !packet_busy;
+    // Only a packet descriptor can issue here. Its sole branch is the
+    // literal hit PC. Check it before accepting the command. Once busy,
+    // resume_pc is already valid. FAIL returns to IDLE locally. Only
+    // an external guard needs to interrupt an active operation.
+    // Keep the general predicate/ALU fault path off this bank.
+    wire accept_packet = packet_issue && ram[63:56] <= last;
+    wire cancel_packet = !running || preempt;
+    wire packet_enable = initialize || !packet_sleep || packet_issue;
+    sg13cmos5l_lgcp_1 packet_gate (
+        .CLK(clk), .GATE(packet_enable), .GCLK(packet_clk)
+    );
+    packet_engine stream (
+        .clk(packet_clk), .reset(initialize), .cancel(cancel_packet),
+        .issue(accept_packet), .command(ram[7:4]), .option(ram[0]),
+        .fields(ram[55:13]), .target(ram[63:56]), .last(last), .tx(tx),
+        .pins(pins), .prev(prev[1:0]), .busy(packet_busy), .done(packet_done),
+        .bad(packet_bad), .sleeping(packet_sleep), .resume_pc(resume_pc),
+        .result(packet_result), .status(packet_status), .size(packet_size),
+        .mem_rd(packet_rd), .mem_wr(packet_wr), .addr(packet_addr),
+        .wdata(packet_data), .rdata(ram),
+        .take(packet_take), .give(packet_give), .tx_valid(tx_valid),
+        .tx_head(tx_mail), .rx_space(!rx_full || pop),
+        .owner(line_owner), .drive(line_drive), .oe(line_oe)
+    );
+
     // A failed predicate that loops on itself has no visible action. Wake
     // on the first match, branch or interrupt, even for a matched self-loop.
     // During a transfer the timing bank runs independently. Only its issue,
@@ -235,7 +287,8 @@ module protocol_channel (
     // pulse, including while stopped. A status or peek does not consume data.
     wire host_fifo = request && (cmd == 3 || cmd == 4 || cmd == 6);
     wire exec_enable = initialize || host_fifo || (running && (preempt ||
-        (transfer ? transfer_action : (matched || miss != pc))));
+        (packet ? (!packet_busy || packet_done || packet_take || packet_give) :
+         transfer ? transfer_action : (matched || miss != pc))));
     sg13cmos5l_lgcp_1 exec_gate (
         .CLK(clk), .GATE(exec_enable), .GCLK(exec_clk)
     );
@@ -275,7 +328,7 @@ module protocol_channel (
     // combinational event checks wake it on the exact cancellation edge.
     wire context_clk;
     wire context_enable = initialize || (running &&
-        (cancel || measuring_armed || (!busy && matched && aux >= SAVE)));
+        (cancel || measuring_armed || (!packet && !busy && matched && aux >= SAVE)));
     sg13cmos5l_lgcp_1 context_gate (
         .CLK(clk), .GATE(context_enable), .GCLK(context_clk)
     );
@@ -331,10 +384,11 @@ module protocol_channel (
     end
 
     queue8 txq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
-        .push(enqueue), .pop(commit && aux == PULL), .din({data, tx_low}),
+        .push(enqueue), .pop((commit && aux == PULL) || (access_packet && packet_take)), .din({data, tx_low}),
         .front(tx_mail), .full(tx_full), .valid(tx_valid), .count(tx_used));
     queue8 rxq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
-        .push(commit && aux == PUSH), .pop(pop), .din(next_rx),
+        .push((commit && aux == PUSH) || (access_packet && packet_give)),
+        .pop(pop), .din(packet_give ? packet_data : next_rx),
         .front(rx_mail), .full(rx_full), .valid(rx_valid), .count(rx_used));
 
     // Stateful actions include this row's sample. A later row can test equal.
@@ -368,50 +422,57 @@ module protocol_channel (
             count <= 0;
             rx <= 0;
             tx <= 0;
-            drive <= 0;
-            oe <= 0;
+            local_drive <= 0;
+            local_oe <= 0;
         end else if (running) begin
             if (invalid || halt_hit) begin
                 running <= 0;
                 fault <= invalid;
                 done <= !invalid;
-                oe <= 0;
-                drive <= 0;
+                local_oe <= 0;
+                local_drive <= 0;
                 mark <= 0;
             end else if (preempt) begin
                 pc <= handler;
-                oe <= 0;
-                drive <= 0;
+                local_oe <= 0;
+                local_drive <= 0;
                 mark <= 0;
             end else if (extended) begin
                 if (!parked)
                     pc <= successor;
+                if (packet) begin
+                    // Pins are never restored from a stale pre-packet context.
+                    local_oe <= 0;
+                    local_drive <= 0;
+                    if (packet_done)
+                        rx <= packet_result;
+                end
                 if (read_capture)
                     rx <= imm[0] ? width[15:8] : width[7:0];
                 if (transfer) begin
                     if (issue && kind == 0 && rule[55]) begin
-                        oe[cs_pin] <= 1;
-                        drive[cs_pin] <= 0;
+                        local_oe[cs_pin] <= 1;
+                        local_drive[cs_pin] <= 0;
                     end
                     if (issue && kind == 1) begin
-                        oe[ck_pin] <= 0;
-                        drive[ck_pin] <= 0;
+                        local_oe[ck_pin] <= 0;
+                        local_drive[ck_pin] <= 0;
                     end
                     if (clock_update) begin
-                        oe[ck_pin] <= clock_enable;
-                        drive[ck_pin] <= clock_value;
+                        local_oe[ck_pin] <= clock_enable;
+                        local_drive[ck_pin] <= clock_value;
                     end
                     if (sample_bit)
                         rx <= imm[7] ? {pins[rx_pin], rx[7:1]} : {rx[6:0], pins[rx_pin]};
                     if (shift_tx)
                         tx <= imm[7] ? {1'b0, tx[7:1]} : {tx[6:0], 1'b0};
                     if (send_bit) begin
-                        drive[tx_pin] <= !imm[0] && tx_bit;
-                        oe[tx_pin] <= !imm[0] || !tx_bit;
+                        local_drive[tx_pin] <= !imm[0] && tx_bit;
+                        local_oe[tx_pin] <= !imm[0] || !tx_bit;
                     end
                     if (finished && imm[5] && rule[53] && kind != 0) begin
-                        oe[tx_pin] <= 0;
-                        drive[tx_pin] <= 0;
+                        local_oe[tx_pin] <= 0;
+                        local_drive[tx_pin] <= 0;
                     end
                 end
             end else begin
@@ -420,16 +481,16 @@ module protocol_channel (
                     rx <= next_rx;
                     for (i=0; i<4; i=i+1) begin
                         case (pin_ops[2*i +: 2])
-                            1: begin oe[i] <= 1; drive[i] <= 0; end
-                            2: begin oe[i] <= 1; drive[i] <= 1; end
-                            3: begin oe[i] <= 0; drive[i] <= 0; end
+                            1: begin local_oe[i] <= 1; local_drive[i] <= 0; end
+                            2: begin local_oe[i] <= 1; local_drive[i] <= 1; end
+                            3: begin local_oe[i] <= 0; local_drive[i] <= 0; end
                             default: ;
                         endcase
                     end
                     // Serial output overrides the static action on that pin.
                     if (out_op != 0) begin
-                        oe[out_sel] <= (out_op != 3) || !tx[7];
-                        drive[out_sel] <= (out_op == 3) ? 1'b0 :
+                        local_oe[out_sel] <= (out_op != 3) || !tx[7];
+                        local_drive[out_sel] <= (out_op == 3) ? 1'b0 :
                                           (out_op == 2) ? tx[0] : tx[7];
                         tx <= (out_op == 2) ? {1'b0, tx[7:1]} : {tx[6:0], 1'b0};
                     end
@@ -453,6 +514,9 @@ endmodule
 // Eight logical entries. The registered front bypasses the backing ring on
 // an empty push or simultaneous replacement of the only item. The spare
 // ring slot keeps read and write addresses distinct on a full pop + push.
+// Leave FIFO_BANKS undefined for one indexed array per FIFO. Define it
+// here as 2 or 4 to reproduce the split arrays and their clock trees.
+// `define FIFO_BANKS 2
 module queue8 (
     input wire clk, control_clk, clear, push, pop,
     input wire [7:0] din,
@@ -460,20 +524,47 @@ module queue8 (
     output reg [3:0] count,
     output wire full, valid
 );
-    reg [7:0] data[0:7];
     reg [2:0] rd, wr;
     assign valid = count != 0;
     assign full = count == 8;
     wire bypass = !valid || (pop && count == 1);
-    // A bypassed byte never touches the ring. Only clock its 64 data
-    // flops on an actual write. Occupancy masks uninitialized entries.
     wire store = push && !bypass && !clear;
+`ifndef FIFO_BANKS
+    // Clock the array only for an accepted backing write. The inferred
+    // write decoder updates one byte. Occupancy masks uninitialized data.
+    reg [7:0] data[0:7];
     wire store_clk;
     sg13cmos5l_lgcp_1 store_gate (
         .CLK(clk), .GATE(store), .GCLK(store_clk)
     );
     always @(posedge store_clk)
         data[wr] <= din;
+`else
+    // The high pointer bits enable one physical bank. Low bits select
+    // the byte within it. Gate enables are latched before wr advances.
+    wire [7:0] data[0:7];
+    localparam integer BANKS = `FIFO_BANKS;
+    localparam integer WORDS = 8 / BANKS;
+    localparam integer BANK_BITS = $clog2(BANKS);
+    localparam integer WORD_BITS = $clog2(WORDS);
+    genvar g, j;
+    generate
+        for (g = 0; g < BANKS; g = g + 1) begin : bank
+            wire write_clk;
+            sg13cmos5l_lgcp_1 store_gate (
+                .CLK(clk), .GATE(store && wr[2 -: BANK_BITS] == g[BANK_BITS-1:0]),
+                .GCLK(write_clk)
+            );
+            for (j = 0; j < WORDS; j = j + 1) begin : word
+                reg [7:0] value;
+                always @(posedge write_clk)
+                    if (wr[WORD_BITS-1:0] == j[WORD_BITS-1:0])
+                        value <= din;
+                assign data[g*WORDS+j] = value;
+            end
+        end
+    endgenerate
+`endif
 
     always @(posedge control_clk) begin
         if (clear) begin

@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the clock ECO without needing a PDK or an OpenROAD checkpoint."""
+import pytest
+
+from scripts.clock_trim import plan, read_tree, verify
+
+
+def example():
+    tree = {"clkbuf_root": ("buf_8", "PIN", None),
+            "core_gate": ("lgcp_1", "clkbuf_root", None)}
+    for lane in range(2):
+        tree[f"lane{lane}.packet_gate"] = ("lgcp_1", "core_gate", None)
+    for index, source in enumerate(("PIN", "core_gate", "lane0.packet_gate", "lane1.packet_gate")):
+        parent = source
+        for i in range(12 if index < 2 else 8):
+            name = f"delaybuf_{index}_{i}"
+            tree[name] = ("buf_2", parent, None)
+            parent = name
+        tree[f"clkbuf_regs_{index}"] = ("buf_2", parent, None)
+    for domain in ("context", "watchdog", "timing", "stream.report"):
+        gate = f"lane0.{domain}_gate"
+        leaf = f"clkbuf_{domain}"
+        tree[gate] = ("lgcp_1", "clkbuf_root", None)
+        tree[leaf] = ("buf_2", gate, None)
+        tree[f"reg_{domain}"] = ("dfrbpq_1", leaf, domain)
+    tree["clkbuf_packet"] = ("buf_2", "lane0.packet_gate", None)
+    for i in range(6):
+        tree[f"control{i}"] = ("dfrbpq_1", "clkbuf_packet", f"control[{i}]")
+    return tree
+
+
+def test_selection_and_bypass():
+    tree = example()
+    cuts, small = plan(tree)
+    assert cuts == [f"delaybuf_{n}_{i}" for n in range(4) for i in ((4, 9) if n < 2 else (4,))]
+    assert set(small) == {
+        f"delaybuf_{n}_{i}" for n in range(4) for i in range(1, 11 if n < 2 else 7)
+        if i not in (4, 9)
+    } | {"clkbuf_context", "clkbuf_watchdog", "clkbuf_timing", "clkbuf_stream.report",
+         "clkbuf_packet"}
+    after = tree.copy()
+    for name in cuts:
+        prefix, index = name.rsplit("_", 1)
+        del after[name]
+        after[f"{prefix}_{int(index)+1}"] = ("buf_2", f"{prefix}_{int(index)-1}", None)
+    for name in small:
+        after[name] = ("buf_1", after[name][1], None)
+    assert verify(tree, after)["buf_1"] == len(small)
+    for name, change in (
+        ("clkbuf_root", ("buf_2", "PIN", None)),
+        ("delaybuf_2_0", ("buf_1", "lane0.packet_gate", None)),
+        ("reg_context", ("dfrbpq_1", "clkbuf_watchdog", "context")),
+        ("delaybuf_0_5", ("buf_1", "delaybuf_0_2", None)),
+    ):
+        with pytest.raises(ValueError, match="Unplanned"):
+            verify(tree, {**after, name: change})
+
+
+def test_large_leaf_and_branched_delay():
+    tree = example()
+    for i in range(5):
+        tree[f"clkload{i}"] = ("inv_1", "clkbuf_context", None)
+    tree["clkload5"] = ("inv_1", "clkbuf_packet", None)
+    small = plan(tree)[1]
+    assert "clkbuf_context" not in small
+    assert "clkbuf_packet" not in small
+    tree["extra"] = ("dfrbpq_1", "delaybuf_0_4", "extra")
+    with pytest.raises(ValueError, match="serial"):
+        plan(tree)
+
+
+def test_missing_packet_chain():
+    tree = example()
+    del tree["clkbuf_regs_2"]
+    with pytest.raises(ValueError, match="Missing register"):
+        plan(tree)
+
+
+def test_parse_clock_nets():
+    tree = read_tree(r"""
+ sg13cmos5l_buf_8 clkbuf_root (.A(clk), .X(main));
+ sg13cmos5l_lgcp_1 \lane0.context_gate  (.GATE(en), .CLK(main), .GCLK(branch));
+ sg13cmos5l_buf_2 \clkbuf_2_leaf  (.A(branch), .X(leaf));
+ sg13cmos5l_dfrbpq_1 _120_ (.D(data), .CLK(leaf), .Q(\lane0.capture.measuring ));
+ sg13cmos5l_inv_1 clkload0 (.A(leaf));
+ RM_IHPSG13_1P_256x64_c2_bm_bist \lane0.sram  (.A_CLK(main), .A_REN(en));
+""")
+    assert tree["_120_"] == ("dfrbpq_1", "clkbuf_2_leaf", "lane0.capture.measuring")
+    assert tree["clkbuf_2_leaf"][1] == "lane0.context_gate"
+    assert tree["clkload0"][1] == "clkbuf_2_leaf"
+    assert tree["lane0.sram"][1] == "clkbuf_root"

@@ -173,3 +173,58 @@ def test_host_revision_and_capture():
         h.load(0, EXAMPLES["spi_mode0"]().image())
     assert commands == [(7, 15)]
     assert h.pulse_width(1) == (0x1234, True)
+
+@pytest.mark.parametrize("build", [
+    lambda p: p.link("usb", period=39),
+    lambda p: p.link("usb", turnaround=79),
+    lambda p: p.link("sni", invert=True),
+    lambda p: p.link("ethernet", stuff=1),
+    lambda p: p.link("manchester", period=5),
+    lambda p: p.link("nrz", period=3),
+    lambda p: p.link("nrzi", stuff=8),
+    lambda p: p.link("nrz", collision=True),
+    lambda p: p.crc(33),
+    lambda p: p.crc(8, 0x12),
+    lambda p: p.crc(8, 0x8c, 256),
+    lambda p: p.receive_packet(1500, 549),
+    lambda p: p.send_packet(1024, 1, pid=0x12),
+    lambda p: p.store_packet(2045, bytes(4)),
+    lambda p: p.store_packet(100, b"abc"),
+    lambda p: p.drain_packet(256, 0),
+    lambda p: p.fill_packet(256, 0),
+    lambda p: p.read_packet(2048),
+    lambda p: p.packet_meta("wrong"),
+])
+def test_bad_packet_parameters(build):
+    p = Program()
+    with pytest.raises(ValueError):
+        build(p)
+    assert p.rows == []
+
+
+def test_packet_bounds_and_encoding():
+    p = Program()
+    p.store_packet(2044, b"\x11\x22\x33\x44")
+    p.drain_packet(2044, 4)
+    p.emit(op="halt")
+    assert p.words()[0] == (1 << 56) | (0x44332211 << 24) | (2044 << 13) | 0x1f7e
+    p = Program()
+    p.read_packet(8)
+    p.emit(op="halt")
+    with pytest.raises(ValueError, match="overlaps"):
+        p.image()
+
+
+def test_revision_four_required_before_clear():
+    h = Emulator(None, None)
+    calls = []
+    def command(code, data=0):
+        calls.append((code, data))
+        return 3
+    h.command = command
+    with pytest.raises(RuntimeError, match="revision 4"):
+        h.load(0, EXAMPLES["usb_button"]().image())
+    assert calls == [(7, 15)]
+    replies = iter([2, 0, 14, 15, 13])
+    h.command = lambda code, data=0: next(replies)
+    assert h.packet_status(0) == (0, 1534, True)

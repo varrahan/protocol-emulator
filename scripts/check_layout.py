@@ -5,8 +5,28 @@ import json
 import math
 from pathlib import Path
 
+from clock_inventory import inventory
+from clock_trim import read_tree, verify
+from hold_eco import check_eco
+
+
+def check_clock_buffers(run):
+    """Independently reconstruct the allowed trim from the post-hold netlist."""
+    original, = run.glob("*-project-routepruned/*.nl.v")
+    final, = (run / "final/nl").glob("*.nl.v")
+    sizes = verify(read_tree(original.read_text()), read_tree(final.read_text()))
+    physical = inventory(run)["total"]
+    for drive in (1, 2, 8):
+        if physical[f"x{drive}"] != sizes[f"buf_{drive}"]:
+            raise ValueError(f"Clock tree x{drive} count differs between DEF and netlist")
+    print(f"Verified clock trim and sink connections. {physical['x8']} x8, "
+          f"{physical['x2']} x2, {physical['x1']} x1 clock buffers including dummy loads.")
+
+
 run = Path("runs/wokwi")
 config = json.loads((run / "resolved.json").read_text())
+check_clock_buffers(run)
+check_eco(run)
 corners = config["STA_CORNERS"]
 required = {"nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C"}
 if not required.issubset(corners):

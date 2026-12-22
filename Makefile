@@ -6,9 +6,9 @@ export LIBRELANE_VERSION := 3.1.0rc1
 TT := .venv/bin/python tt/tt_tool.py --pdk $(PDK)
 EDA := bash scripts/eda.sh
 
-.PHONY: check setup setup-asic config lint test test-tools harden check-layout precheck test-gl verify power
+.PHONY: check setup setup-asic config lint test test-tools test-fifo harden check-layout precheck test-gl verify power hold-report test-packet-gates
 
-check: config lint test-tools test
+check: config lint test-tools test-fifo test
 
 setup:
 	bash scripts/setup.sh
@@ -23,7 +23,12 @@ lint:
 	$(MAKE) -C test lint
 
 test-tools:
-	python -m pytest -q test/test_tools.py
+	python -m pytest -q test/test_tools.py test/test_hold_eco.py test/test_clock_trim.py
+
+test-fifo:
+	mkdir -p test/output
+	iverilog -g2012 -s fifo_tb -o test/output/fifo.vvp test/clock_gate.v src/protocol_channel.v test/fifo_tb.v
+	vvp test/output/fifo.vvp
 
 test:
 	$(MAKE) -C test -B
@@ -39,12 +44,18 @@ check-layout:
 	python scripts/check_layout.py
 	python scripts/check_clocks.py
 
+hold-report:
+	python scripts/hold_report.py
+
 power:
 	bash scripts/power.sh
 
 precheck:
 	$(EDA) bash -c 'cd tt/precheck && source ../../.venv-precheck/bin/activate && \
 		python precheck.py --tech $(PDK) --gds "$(CURDIR)"/tt_submission/*.gds'
+
+test-packet-gates:
+	$(EDA) yosys -Q -s test/packet_gates.ys
 
 test-gl:
 	cp tt_submission/$$($(TT) --print-top-module).v test/gate_level_netlist.v
@@ -53,6 +64,7 @@ test-gl:
 
 # Sequential ordering also keeps the two simulators from sharing results.xml.
 verify: check
+	$(MAKE) test-packet-gates
 	$(MAKE) harden
 	$(MAKE) precheck
 	$(MAKE) test-gl

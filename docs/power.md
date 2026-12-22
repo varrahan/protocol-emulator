@@ -1,118 +1,165 @@
-# Watchdog clock gating at 60 MHz
+# Revision 3 shared clock gate power at 60 MHz
 
-The previous design had twelve integrated clock gates. An armed WATCH
-kept the entire context bank active. Each channel now uses one more
-IHP clock gate for its 16-bit countdown. A pending deadline alone leaves
-the ALU registers, pulse capture, transfer limits and WATCH configuration
-idle. A pin-only guard uses synchronized inputs and a combinational
-comparison without running the counter. The [architecture](architecture.md#watchdog-and-capture-clocks)
-describes interrupt priority and wake-up behavior.
+For the latest revision 4 power estimates, see [packet bank and clock trimming results](packet-banks.md).
 
-At the typical corner, the two channels waiting with deadlines use
-0.851 mW combined, down from 2.679 mW. A pin-only guard uses 0.588 mW
-and PS/2 reception uses 0.830 mW. Comparing all three corners, the
-deadline savings range from 65.7% to 68.6%. The new layout has smaller
-setup margin but still [meets 60 MHz](physical.md).
+The shared clock gate reduces estimated stopped core power by
+**46.8% slow, 44.6% typical and 36.0% fast**. It preserves both
+synchronizer stages on every input. The 36 active workload and
+corner pairs consume **2.55–8.75% more power**. Both layouts use
+the same 8 × 4 floorplan, ×2 clock buffers, ×8 primary input buffer,
+75 µm buffer spacing and 16.666 ns signoff constraints.
 
-### Effect of workload mix
+The reference is the [fourteen-gate tree](power-clock-tree.md).
+The new layout implements the [shared parent gate](architecture.md#shared-clock-gate)
+and [hold repair](physical.md) selected in the [stopped-power
+study](always-on.md). The comparisons include the full cost of the
+new tree, buffer placement, hold repair and routing.
 
-With both channels stopped, the typical estimate rises by 3.54 µW.
-With both waiting on deadlines, it falls by 1.828 mW. If the chip only
-alternates between these two cases, the new layout breaks even at
-0.193% of time spent in the deadline workload. This is the idle penalty
-divided by the sum of the idle penalty and the deadline savings. It
-assumes long windows and excludes loading and transitions. A one-channel
-deadline or a different background workload needs its own estimate.
+## Where the saving comes from
 
-SPI depends on the channel. With identical loopback bytes, typical
-power dropped 3.7% on channel 0 and rose 7.2% on channel 1. Channel 0
-takes 1.003 mW on the current layout versus 1.051 mW on channel 1.
-Both channels together use 2.0% more than before. The comparison
-includes physical differences between the routed clock branches.
+In the quiet window at the typical corner, only **32 of 462** clock
+buffers and **32 of 987** flops receive clock edges. Both SRAM clock
+pins stay low. Previously, 60 of 414 buffers and 47 flops clocked along
+with both memory ports. All 14 local gate outputs stay quiet in either
+case. Both designs keep their supplies connected.
+
+| Typical stopped component | Previous µW | Shared gate µW |
+| --- | ---: | ---: |
+| Ungated clock buffers and dummy loads | 201.89 | 70.43 |
+| Input synchronizers | 101.11 | 102.31 |
+| Pin history and response bank | 48.39 | 0.04 |
+| Integrated clock gate cells | 13.26 | 0.99 |
+| Decoupling cells | 49.77 | 49.75 |
+| Remaining logic, memory and idle branches | 13.52 | 13.60 |
+| **Entire core** | **427.91** | **237.08** |
+
+The groups above sum individual cell reports, so rounding can shift
+the sum slightly. At the group level, OpenSTA reports 265.25 µW of
+clock power before and 121.56 µW after. This already includes
+decoupling leakage. The memory model reports 5.37 µW in both quiet
+windows, even with the new clock gate closed.
+
+### After STOP or HALT and during host activity
+
+Both programs stay loaded. The short windows contain 1,024 quiet
+cycles each. The noise and polling windows contain 3,072 cycles each
+at the typical corner. All switching inputs in a noise test toggle
+together at 5 MHz without a request. Reads alternate synchronized
+pins and revision. Each read wakes the shared gate once. None clocks
+a local gate.
+
+| Both channels stopped | Previous µW | Shared gate µW | Savings | Shared clock pulses |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet after loading | 427.9 | 237.1 | 44.6% | 0 |
+| Host STOP after driving pins | 431.4 | 239.9 | 44.4% | 0 |
+| HALT after pin abort | 433.3 | 241.2 | 44.3% | 0 |
+| Eight pins toggling | 487.7 | 286.2 | 41.3% | 0 |
+| Seven host payload bits toggling | 517.0 | 325.3 | 37.1% | 0 |
+| Poll every 64 clocks | 433.3 | 246.5 | 43.1% | 48 |
+| Poll every four clocks | 507.1 | 389.0 | 23.3% | 768 |
+
+## Energy trade-off
+
+An active channel keeps the parent tree running, even if its own
+execution gate is waiting for a predicate. The new tree has 48 more buffers
+overall. Every active case uses more clock-group power. During
+typical dual SPI the clock group rises by 35.3 µW and the entire
+core rises by 31.5 µW. At the same corner quiet idle saves 190.8 µW.
+
+The typical single-channel SPI gap grows from 0.44 to 6.53 µW.
+Both timing branches still use ×2 buffers. The corresponding
+channel 1 minus channel 0 gap is 6.15 µW slow and 8.17 µW fast.
+
+With active penalty A and stopped saving S in the same units,
+the break-even fraction of time stopped is A / (A + S). **20% quiet
+stopped time** covers the extra cost in any mix of the standard
+active windows at each configured corner. The highest threshold is
+just over 19.6% during capture. Frequent reads or noisy inputs reduce
+S. This estimate excludes the energy of loading and switching modes.
+
+The table gives the minimum fraction of quiet stopped time needed to
+break even with each active workload.
+
+| Active workload | Slow | Typical | Fast |
+| --- | ---: | ---: | ---: |
+| TX wait | 15.72% | 15.81% | 15.18% |
+| Pin guard | 15.74% | 15.82% | 15.19% |
+| Capture | 19.60% | 19.60% | 18.91% |
+| Deadline | 14.87% | 14.85% | 14.19% |
+| Capture + deadline | 18.81% | 18.71% | 17.99% |
+| PS/2 RX | 15.08% | 14.94% | 14.32% |
+| Timed wait | 16.61% | 16.71% | 16.11% |
+| UART TX | 16.58% | 16.80% | 16.22% |
+| Pulses | 15.37% | 15.60% | 15.00% |
+| SPI channel 0 | 13.76% | 13.82% | 13.08% |
+| SPI channel 1 | 15.95% | 16.13% | 15.57% |
+| Dual SPI | 14.04% | 14.17% | 13.52% |
 
 ## Post-route core power
 
-The tables compare total core power in mW. Savings are calculated from
-unrounded totals for the same workload, voltage and temperature. Negative
-savings indicate an increase. Both layouts use the same 8 × 4 outline,
-constraints, 75 µm clock buffer spacing, test programs and activity windows.
-Their placement, routing, clock distribution and timing repairs differ.
+All totals are in mW. Positive savings indicate lower power.
+Negative savings indicate higher power. Each percentage compares
+the same workload and corner using unrounded total or clock-group power.
 
-### Typical, 1.20 V, 25 °C
+### Typical, 1.20 V and 25 °C
 
-| Workload | Previous | New | Savings |
-| --- | ---: | ---: | ---: |
-| Deadline | 2.679 | 0.851 | 68.2% |
-| Pin guard | 2.638 | 0.588 | 77.7% |
-| Capture | 1.650 | 1.520 | 7.9% |
-| Capture + deadline | 2.717 | 1.784 | 34.3% |
-| PS/2 | 2.491 | 0.830 | 66.7% |
-| Stopped | 0.588 | 0.592 | -0.6% |
-| TX wait | 0.594 | 0.598 | -0.6% |
-| Timed wait | 1.094 | 1.096 | -0.2% |
-| UART | 1.106 | 1.108 | -0.2% |
-| SPI, channel 0 | 1.041 | 1.003 | 3.7% |
-| SPI, channel 1 | 0.981 | 1.051 | -7.2% |
-| Dual SPI | 1.432 | 1.461 | -2.0% |
-| Pulses | 1.147 | 1.155 | -0.7% |
+| Workload | Previous | New | Core savings | Clock savings |
+| --- | ---: | ---: | ---: | ---: |
+| Stopped | 0.4279 | 0.2371 | 44.6% | 54.2% |
+| TX wait | 0.4337 | 0.4696 | -8.3% | -13.2% |
+| Pin guard | 0.4250 | 0.4609 | -8.4% | -13.2% |
+| Capture | 1.0550 | 1.1015 | -4.4% | -10.2% |
+| Deadline | 0.5985 | 0.6317 | -5.6% | -11.2% |
+| Capture + deadline | 1.2301 | 1.2740 | -3.6% | -9.1% |
+| PS/2 RX | 0.5854 | 0.6189 | -5.7% | -11.3% |
+| Timed wait | 0.7877 | 0.8260 | -4.9% | -10.7% |
+| UART TX | 0.7998 | 0.8383 | -4.8% | -10.7% |
+| Pulses | 0.8348 | 0.8701 | -4.2% | -10.4% |
+| SPI channel 0 | 0.7498 | 0.7804 | -4.1% | -11.0% |
+| SPI channel 1 | 0.7502 | 0.7869 | -4.9% | -10.3% |
+| Dual SPI | 1.0700 | 1.1015 | -2.9% | -8.9% |
 
-### Slow, 1.08 V, 125 °C
+### Slow, 1.08 V and 125 °C
 
-| Workload | Previous | New | Savings |
-| --- | ---: | ---: | ---: |
-| Deadline | 2.113 | 0.664 | 68.6% |
-| Pin guard | 2.078 | 0.454 | 78.2% |
-| Capture | 1.297 | 1.194 | 7.9% |
-| Capture + deadline | 2.145 | 1.405 | 34.5% |
-| PS/2 | 1.963 | 0.648 | 67.0% |
-| Stopped | 0.452 | 0.454 | -0.6% |
-| TX wait | 0.458 | 0.461 | -0.6% |
-| Timed wait | 0.856 | 0.858 | -0.2% |
-| UART | 0.866 | 0.868 | -0.2% |
-| SPI, channel 0 | 0.813 | 0.782 | 3.7% |
-| SPI, channel 1 | 0.766 | 0.822 | -7.2% |
-| Dual SPI | 1.126 | 1.148 | -2.0% |
-| Pulses | 0.899 | 0.905 | -0.7% |
+| Workload | Previous | New | Core savings | Clock savings |
+| --- | ---: | ---: | ---: | ---: |
+| Stopped | 0.3245 | 0.1726 | 46.8% | 62.2% |
+| TX wait | 0.3309 | 0.3592 | -8.6% | -15.0% |
+| Pin guard | 0.3242 | 0.3526 | -8.7% | -15.1% |
+| Capture | 0.8247 | 0.8617 | -4.5% | -11.0% |
+| Deadline | 0.4631 | 0.4896 | -5.7% | -12.5% |
+| Capture + deadline | 0.9654 | 1.0005 | -3.6% | -9.8% |
+| PS/2 RX | 0.4529 | 0.4798 | -6.0% | -12.7% |
+| Timed wait | 0.6123 | 0.6425 | -4.9% | -11.8% |
+| UART TX | 0.6216 | 0.6518 | -4.9% | -11.8% |
+| Pulses | 0.6501 | 0.6777 | -4.2% | -11.5% |
+| SPI channel 0 | 0.5806 | 0.6048 | -4.2% | -12.2% |
+| SPI channel 1 | 0.5822 | 0.6110 | -5.0% | -11.5% |
+| Dual SPI | 0.8372 | 0.8620 | -3.0% | -9.7% |
 
-### Fast, 1.32 V, −40 °C logic
+### Fast, 1.32 V and −40 °C
 
-| Workload | Previous | New | Savings |
-| --- | ---: | ---: | ---: |
-| Deadline | 3.458 | 1.187 | 65.7% |
-| Pin guard | 3.404 | 0.858 | 74.8% |
-| Capture | 2.179 | 2.015 | 7.5% |
-| Capture + deadline | 3.506 | 2.346 | 33.1% |
-| PS/2 | 3.224 | 1.160 | 64.0% |
-| Stopped | 0.860 | 0.864 | -0.5% |
-| TX wait | 0.867 | 0.872 | -0.5% |
-| Timed wait | 1.486 | 1.489 | -0.2% |
-| UART | 1.502 | 1.505 | -0.2% |
-| SPI, channel 0 | 1.426 | 1.377 | 3.4% |
-| SPI, channel 1 | 1.349 | 1.439 | -6.6% |
-| Dual SPI | 1.912 | 1.948 | -1.9% |
-| Pulses | 1.552 | 1.563 | -0.7% |
-
-## What changed during a deadline
-
-| Typical power group (mW) | Previous | New |
-| --- | ---: | ---: |
-| Sequential | 1.1072 | 0.2770 |
-| Clock | 1.5411 | 0.5493 |
-| Combinational | 0.0293 | 0.0230 |
-| Macro | 0.0016 | 0.0016 |
-
-All 36,226 reference and 36,650 new pin activities were annotated in every case.
-
-In the RTL activity test, the watchdog clock ticks 1,024 times after
-loading a 1,024-clock deadline. The context and execution banks sleep for
-1,023 clocks and wake on the expiry edge. A pin-only abort produces no
-watchdog ticks. The [regression](../test/README.md) also covers count
-replacement, disarming and concurrent pulse capture.
+| Workload | Previous | New | Core savings | Clock savings |
+| --- | ---: | ---: | ---: | ---: |
+| Stopped | 0.6604 | 0.4226 | 36.0% | 39.0% |
+| TX wait | 0.6676 | 0.7102 | -6.4% | -9.8% |
+| Pin guard | 0.6549 | 0.6975 | -6.5% | -9.8% |
+| Capture | 1.4326 | 1.4881 | -3.9% | -8.5% |
+| Deadline | 0.8702 | 0.9095 | -4.5% | -8.6% |
+| Capture + deadline | 1.6499 | 1.7021 | -3.2% | -7.7% |
+| PS/2 RX | 0.8536 | 0.8934 | -4.7% | -8.7% |
+| Timed wait | 1.1037 | 1.1493 | -4.1% | -8.5% |
+| UART TX | 1.1193 | 1.1654 | -4.1% | -8.5% |
+| Pulses | 1.1628 | 1.2048 | -3.6% | -8.3% |
+| SPI channel 0 | 1.0616 | 1.0974 | -3.4% | -8.6% |
+| SPI channel 1 | 1.0617 | 1.1056 | -4.1% | -8.1% |
+| Dual SPI | 1.4596 | 1.4968 | -2.5% | -7.3% |
 
 ## Workloads
 
 Both channels load identical programs. Each single SPI workload
-starts one channel, using the same bytes for both runs. The other active cases start both channels together.
+starts one channel, using the same bytes for both runs. The other active cases
+start both channels together.
 The clock keeps running during the stopped case.
 
 | Case | Clocks | Operation per active channel |
@@ -132,12 +179,14 @@ The clock keeps running during the stopped case.
 
 ## Reproduction and limits
 
-Run `make power` in WSL after hardening. Use `RUN` and `POWER_OUT` to
-select a saved layout and a separate output directory. The
+Run `make power` in WSL after hardening. Use `RUN` and `POWER_OUT`
+to select a saved layout and separate output directory. The
 [bench](../test/power_tb.v) excludes program loading and TX prefill.
-It checks the expected guard state, captured width, PS/2 byte and FIFO
-depths. All 24 reference totals from the [execution gating study](power-execution.md)
-were reproduced using the expanded bench.
+It checks the guard state, captured width, PS/2 byte and FIFO depths.
+The same bench reproduced all 39 reference measurements exactly.
+All 39 new results also match the selected post-route trial.
+Every profile has complete VCD coverage, with 36,682 reference and
+36,466 new pin activities per case.
 
 OpenSTA uses each layout's extracted nominal SPEF, functional gate VCD,
 resolved constraints and matching IHP cell and memory libraries. The fast

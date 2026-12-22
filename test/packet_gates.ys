@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# An arbitrary current state and arbitrary inputs are sufficient to prove
+# the combinational enable implications. Timing is checked separately.
+read_verilog -formal src/packet_engine.v
+hierarchy -top packet_engine
+proc
+chformal -lower
+opt_clean
+delete t:sg13cmos5l_lgcp_1
+opt_clean
+select -assert-count 40 t:$assert
+sat -seq 1 -verify -prove-asserts -show state -show phase -show reset -show cancel

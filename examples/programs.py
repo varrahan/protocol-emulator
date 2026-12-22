@@ -1,6 +1,7 @@
 """Programs for a 60 MHz system clock. Pin strings are P3, P2, P1, P0."""
 
 from functools import partial
+from examples.packets import packet_tx, packet_rx, ether_echo, usb_button, usb_reply, sni_match, sni_reply
 from tools.assembler import Program, pattern
 
 CLOCK = 60_000_000
@@ -226,6 +227,15 @@ def pulse_tx():
 
 
 EXAMPLES = {
+    "usb_button": usb_button,
+    "usb_nak": usb_reply,
+    "sni_match": sni_match,
+    "sni_reply": sni_reply,
+    "sni_tx": packet_tx,
+    "sni_rx": packet_rx,
+    "ether_echo": ether_echo,
+    "manchester_tx": partial(packet_tx, mode="ethernet"),
+    "manchester_rx": partial(packet_rx, mode="ethernet"),
     "pulse_meter": pulse_meter,
     "pulse_tx": pulse_tx,
     "uart_tx": uart_tx,

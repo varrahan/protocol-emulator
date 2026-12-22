@@ -6,6 +6,7 @@ module power_tb;
     reg clk=0, rst_n=0;
     reg [7:0] ui=0;
     wire [7:0] data, outputs, enables;
+    reg [7:0] wave[0:4351];
     reg [7:0] stimulus = 0;
     wire [7:0] inputs = ((outputs & enables & 8'h22) << 1) | stimulus;
     tt_um_varrahan_protocol_emulator dut (
@@ -25,7 +26,7 @@ module power_tb;
     reg [63:0] image[0:255];
     // PS/2 device frame, start bit first. 0x1c already has odd parity.
     localparam [10:0] PS2_FRAME = {1'b1, 1'b0, 8'h1c, 1'b0};
-    integer rows, cycles, count, lane, row, nibble, i;
+    integer rows, cycles, count, lane, row, nibble, i, active_ticks;
     reg [1:0] active_lanes;
     initial begin
         active_lanes = $test$plusargs("stopped") ? 2'b00 :
@@ -49,13 +50,38 @@ module power_tb;
                 command(4,(10+5*i+(active_lanes == 2'b01 ? 1 : lane))&15);
             end
         end
+        if ($test$plusargs("usb_rx") || $test$plusargs("ether_rx")) begin
+            if (cycles != ($test$plusargs("usb_rx") ? 4352 : 4272)) $fatal(1,"Bad RX window");
+            $readmemh("wave.hex",wave,0,cycles-1);
+            stimulus = wave[0];
+        end
         if ($test$plusargs("ps2")) stimulus = 8'h33;
         if (active_lanes == 2'b01) command(0,0);
         if (|active_lanes) command(1,active_lanes == 2'b11 ? 3 : 1);
         // Include cell pins. Dumping only the flat module covers just its ports.
         $dumpfile("activity.vcd");
         $dumpvars(0,dut);
-        if ($test$plusargs("delay")) begin
+        if ($test$plusargs("usb_rx") || $test$plusargs("ether_rx")) begin
+            for (i=0;i<cycles;i=i+1) begin
+                stimulus = wave[i];
+                @(negedge clk);
+                if (enables !== 0) $fatal(1,"Unexpected drive on RX");
+            end
+        end else if ($test$plusargs("usb_data") || $test$plusargs("ether_frame")) begin
+            active_ticks = 0;
+            repeat (cycles) begin
+                @(negedge clk);
+                if (enables !== 0) begin
+                    if (enables !== ($test$plusargs("usb_data") ? 8'h77 : 8'h33))
+                        $fatal(1,"Unexpected packet enables");
+                    if (outputs[7:4] !== outputs[3:0] || ^outputs === 1'bx)
+                        $fatal(1,"Unknown or inconsistent packet data");
+                    active_ticks = active_ticks+1;
+                end
+            end
+            if (active_ticks !== ($test$plusargs("usb_data") ? 4240 : 3456))
+                $fatal(1,"Incomplete packet, observed %d cycles",active_ticks);
+        end else if ($test$plusargs("delay")) begin
             for (i=1;i<=cycles;i=i+1) begin
                 @(negedge clk);
                 if (enables !== (i < 4096 ? 8'h00 : 8'h11) ||
@@ -85,6 +111,16 @@ module power_tb;
         if (active_lanes == 2'b10 && enables[3:0] !== 0) $fatal(1,"Inactive lane driving");
         for (lane=0;lane<2;lane=lane+1) begin
             command(0,lane[3:0]);
+            if ($test$plusargs("usb_rx") || $test$plusargs("ether_rx")) begin
+                command(1,9);
+                if (data[3:0] !== 0) $fatal(1,"Bad frame status");
+                command(1,10);
+                if (data[3:0] !== ($test$plusargs("usb_rx") ? 8 : 12)) $fatal(1,"RX size low");
+                command(1,11);
+                if (data[3:0] !== ($test$plusargs("usb_rx") ? 0 : 3)) $fatal(1,"RX size high");
+                command(1,12);
+                if (data[3:0] !== 0) $fatal(1,"Busy after RX or excess length");
+            end
             command(7,12);
             if (data[3:0] !== 0) $fatal(1,"Undrained TX FIFO");
             command(7,13);

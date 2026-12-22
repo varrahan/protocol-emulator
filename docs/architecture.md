@@ -48,20 +48,38 @@ FIFOs. Stop preserves the image and queued data. Stop and start reset PC,
 age, count, shifters, byte registers, equality flag, marker, event state,
 pin drives and completion flags. Each TX and RX FIFO holds eight bytes.
 
-Inputs pass through two flip-flops and the previous synchronized sample is
-also saved. A new external level stable before edge N can affect an output
+Host bus and pin inputs pass through two flip-flops. While running,
+the channels also keep the previous synchronized pin sample. A new
+external level stable before edge N can affect an output
 at edge N+2 if the matching rule is active. Allow for phase uncertainty and any
 extra rules in a polling loop. Edges are not queued. Pulses shorter than the
 sampling interval can be missed. A peer sees a change of marker on the next
 clock. Pin groups are fixed, and communication between channels is by markers
 or external wiring.
 
+### Shared clock gate
+
+The [top level](../src/project.v) continuously clocks both synchronizer
+stages for all host and pin inputs. The integrated `core_gate` opens on
+reset (including deselection), a pending synchronized request, or either
+running flag. It supplies both channels, both SRAM ports, the pin history
+bank and the seven host response and selection bits. All state stays
+powered. With both channels stopped and no request, even changes to pins
+or host payload bits leave this gate closed.
+
+A request gets the ordinary ACK edge, including when the command is
+rejected. A pin debug read uses the live synchronized sample. An accepted
+START clocks the synchronized inputs into pin history and primes SRAM.
+Row zero sees the next pair of samples one clock later. This preserves
+first-edge detection for single and simultaneous starts. A channel waiting
+for a predicate is still running, so its local gates control the savings.
+
 ### Execution clock gating
 
 Each channel has separate integrated gates for execution and timing.
-They share the system clock. Their enables respond to the synchronized
+Both use the shared gated clock. Their enables respond to the synchronized
 inputs and the current row before the active edge. A wake-up consumes
-no additional instruction or clock cycle. Programs still use revision 3.
+no additional instruction or clock cycle. Each lane also has a packet clock.
 
 | Condition | Execution registers | Timing counters |
 | --- | --- | --- |
@@ -74,13 +92,63 @@ no additional instruction or clock cycle. Programs still use revision 3.
 | Interrupt | Release outputs and enter the handler | Cancel any active timer or transfer |
 | Reset, deselection, clear, stop or accepted start | Initialize | Initialize |
 
-Host command decoding, pin synchronizers and input history continue on
-the parent clock. The execution clock also serves the FIFO heads,
+The execution clock also serves the FIFO heads,
 pointers, counts and TX staging register. A program pull or push enables
 it as part of its ordinary action. Host commands 3, 4 and 6 request a
 pulse directly. Reading status or peeking at a byte does not request one.
 The loader clock serves the nibble count, last loaded address, loaded
-flag and staging word. Each FIFO array has a separate write gate.
+flag and staging word.
+
+### Packet clocks
+
+Each packet engine uses four write banks under the lane's packet gate.
+The enables use current state and synchronized inputs. The bit counts
+below are per lane after synthesis.
+
+| Bank | Bits | When the gate opens |
+| --- | ---: | --- |
+| Setup | 104 | Descriptor issue and CONFIG or POLY decode |
+| Bytes | 73 | Decode, SRAM access or read response, receive-byte advance |
+| Report | 59 | Issue, decode, check, GET, validation, collision, PID completion, turnaround or USB SE0 timing |
+| Symbol | 76 | Decode, check, transmit tick, receive sample or gap tick |
+| Parent | 23 | Every active packet cycle, including line timing and edge detection |
+
+The report bank includes `cooldown` and `zero_time`. A nonzero cooldown
+opens its gate even on cancellation, so an abort can clear it. The
+symbol bank includes `gaps`. Manchester half-bit changes stay on the
+parent clock. Reset opens all four banks. The independent byte-count
+clock still runs on reset, decode and byte advances.
+
+### CRC configuration clocks
+
+Each [packet engine](../src/packet_engine.v) has four 32-bit configuration
+words. Each word has its own integrated gate driven by the lane's packet
+clock. An uncancelled decode of `POLY`, `SEED`, `XOROUT` or `RESIDUE`
+clocks just that word from argument bits 44 through 13. The setup bank stores the
+width. The packet state machine checks its range. During transmission and reception,
+the running CRC changes while the configuration clocks remain idle.
+
+Reset, clear, accepted start and stop clock all four words to zero.
+A watchdog cancellation during decode suppresses the write. No additional
+instruction, data copy or cycle is required.
+
+### FIFO storage clocks
+
+Each FIFO has a front register and an eight-byte ring. A push into an
+empty queue, or a simultaneous pop and push with one byte present, replaces
+the front register directly. This bypass leaves the ring clocks idle.
+Clearing the queue resets its control state without writing the ring.
+
+By default, [queue8](../src/protocol_channel.v) uses one latched IHP
+clock gate per FIFO. The gate opens for a push that writes the ring.
+All 64 backing bits receive the clock edge, and the three-bit write
+address selects the byte that changes. The front, pointers and count
+remain on the channel execution clock. See the [routed results](packet-banks.md).
+
+The optional `FIFO_BANKS` definition selects two or four banks for TX
+and RX on both channels. High address bits select the gate, and the
+remaining bits select one byte in the bank. All configurations preserve
+the same capacity, host interface and read latency.
 
 An external-clock transfer still monitors synchronized edges. A waiting
 rule can be interrupted even when the execution and timing clocks are idle.
@@ -135,6 +203,9 @@ Reset also selects channel 0 and clears the handshake.
 | 1 | 3 | Start both together, rejected unless both are ready |
 | 1 | 4 | Capture status bits 3..0 are overflow, valid, measuring and armed |
 | 1 | 5..8 | Captured width, least-significant nibble first |
+| 1 | 9 | Latest packet receive status or transmit collision |
+| 1 | 10..11 | Committed packet length bits 3..0 and 7..4 |
+| 1 | 12 | Packet engine busy in bit 3 and length bits 10..8 |
 | 2 | 0..15 | Append a program nibble, most significant first. Every 16th nibble writes one row |
 | 3 | 0..15 | Stage the low nibble of a TX byte |
 | 4 | 0..15 | Commit the TX byte with this high nibble |
@@ -161,7 +232,7 @@ channel can see different instants.
 | --- | --- |
 | 12, 13 | TX and RX occupancy respectively, each 0..8 |
 | 14 | Bit 3 equality, bit 2 guard armed, bits 1..0 last guard cause (0 none, 1 pin abort, 2 timeout) |
-| 15 | Engine revision, currently 3 |
+| 15 | Engine revision, currently 4 |
 
 Use `revision()`, `queue_levels(channel)` and `event_status(channel)`
 on the host. Existing images assembled for revision 1 retain their ordinary
@@ -314,6 +385,13 @@ For conditional responses see `spi_responder()` in
 opcode bits, uses the lower two to index four actions and serializes the
 chosen reply without host intervention.
 
+## Revision 4 packets
+
+[Packet instructions](packets.md) use extended kind 7. The packet engine
+parks the program counter and takes ownership of the SRAM port. A packet
+operation releases the old pin configuration. Reinitialize pins explicitly
+when switching back to ordinary rules. The other channel remains independent.
+
 ## Revision 3 transfer descriptors
 
 A running channel normally executes one ordinary row per clock. On a
@@ -327,7 +405,7 @@ from the extensions (1). With bit 12 set the nominal miss byte belongs
 to the descriptor. Hardware parks the PC without following a miss address.
 Bits 63..56 always identify the next row. An out-of-bounds target faults
 at issue. Programs from the current assembler using these operations
-require revision 3. The host checks the revision before clearing the
+require at least revision 3. The host checks the revision before clearing the
 channel for such an image.
 
 | Bits | Transfer field |

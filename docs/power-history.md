@@ -1,6 +1,6 @@
 # Earlier revision 3 power estimates
 
-These results precede [execution clock gating](power.md). The eight-gate
+These results precede [execution clock gating](power-execution.md). The eight-gate
 layout labeled final below is the baseline for that comparison.
 
 These are OpenSTA estimates of core power for the 8 × 4 layout at 60 MHz.

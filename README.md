@@ -8,9 +8,31 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design](docs/physical.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design and power](docs/packet-banks.md)
 
-## Revision 3
+## Revision 4 packet engines
+
+Each lane can share its program SRAM with packet data. Load a program to
+select raw NRZ, NRZI, Manchester or external-edge operation, or use the
+framing profiles for low-speed USB and 10 Mbit/s Ethernet. The chip handles
+serialization, clock recovery, stuffing and serial CRC updates. Programs
+decide which packets to accept and how to respond.
+
+```sh
+python3 -m tools.assembler usb_button -o usb_button.bin
+python3 -m tools.assembler sni_reply -o sni_reply.bin
+python3 -m tools.assembler sni_match -o sni_match.bin
+```
+
+The HID example is self-contained on one lane. For the serial Ethernet
+responder load `sni_reply` on lane 0 and `sni_match` on lane 1 and start
+both together. Use an external transceiver or PHY for board testing.
+These examples target digital interfaces and require board validation.
+See [packet programming and wiring](docs/packets.md) and
+[revision 4 verification](docs/packet-banks.md). The [packet power study](docs/packet-power.md)
+explains the register activity that motivated the four write banks.
+
+### Earlier instruction formats
 
 Use `Program.transfer` for timed, edge-driven or clock-stretched transfers,
 `wait_level` for consecutive synchronized samples, `pulses` for data-dependent
@@ -21,8 +43,18 @@ remain supported.
 
 The SRAM holds a waiting row with both read and memory enables low. Integrated
 clock gates keep the loader, FIFO storage and inactive control registers quiet.
-The chip uses the Tiny Tapeout power rails throughout. See the [clock and
-power results](docs/physical.md) for coverage and limitations.
+When both channels stop, a shared gate also pauses the SRAM clocks,
+pin history and reply registers. The host and pin synchronizers stay
+live, so the next command uses the same acknowledgment timing.
+Clock tree synthesis starts with ×2 buffers and a primary driver
+resized to ×8. Each lane clocks descriptor, byte, result and symbol
+registers separately. Turnaround, USB SE0 timing and the Ethernet gap
+share these gates. The four CRC configuration words retain independent
+write clocks. The physical flow screens hold removals against the planned
+clock changes, bypasses six balancing stages and checks the 110 ps guard
+on the final extraction. See the [60 MHz timing and power results](docs/packet-banks.md),
+[clock buffer investigation](docs/clock-buffers.md) and
+[earlier placement study](docs/placement.md).
 
 ## Try the two-channel demo
 
@@ -57,7 +89,7 @@ the MicroPython sequence is
 from host import from_board, FAULT
 
 chip = from_board(tt)  # release the Pico's bidirectional pins and reset
-assert chip.revision() == 3
+assert chip.revision() >= 3
 for channel, name in enumerate(("query.bin", "responder.bin")):
     with open(name, "rb") as f:
         chip.load(channel, f.read())
@@ -93,6 +125,12 @@ and uio[4..7] on channel 1. Each image can run on either channel.
 | --- | ---: | --- |
 | `uart_tx`, `uart_rx` | 6 TX, 8 RX | 115200 baud 8N1 on P0, 521 clocks per bit. Use both channels for full duplex |
 | `ps2_rx` | 16 | PS/2 device-to-host receiver. P0 clock, P1 data, both inputs |
+| `usb_button` | 225 | Low-speed HID enumeration and a one-bit interrupt IN report from P3 |
+| `usb_nak` | 10 | NAK valid IN tokens addressed to device 0, endpoint 0 |
+| `sni_tx`, `sni_rx` | 4, 5 | Buffered transmit and checked receive using a serial Ethernet PHY |
+| `sni_match`, `sni_reply` | 42, 9 | Two-channel EtherType request and response |
+| `manchester_tx`, `manchester_rx` | 4, 5 | Same Ethernet framing with digital Manchester symbols |
+| `ether_echo` | 51 | Swap addresses and echo valid 0x88B5 frames on one Manchester lane |
 | `spi_mode0` to `spi_mode3` | 4 each | 5 MHz controller, one full-duplex byte per CS assertion |
 | `spi_query` | 5 | 3 MHz mode 0 controller. The sample offset is two clocks. Allow one additional clock between bytes for descriptor issue |
 | `spi_responder` | 14 | Mode 0 target. A0..A3 select 3C, A5, C3, 5A. Other commands return FF |
@@ -164,7 +202,7 @@ For the full flow, allow about 10 GB of free space for the tools and physical bu
 ```sh
 make setup-asic     # Includes make setup, precheck tools, PDK and LibreLane
 make verify         # Run checks, harden, run precheck and simulate the gate netlist
-make power          # Profile five matched gate-level workloads after hardening
+make power          # Profile 17 gate-level workloads at all three corners
 ```
 
 The setup is project-local. [setup.sh](scripts/setup.sh) pins the support tools,
@@ -179,9 +217,12 @@ When updating the flow, compare the versions with the
 | --- | --- |
 | `make config` | Generated `src/user_config.json` and `src/config_merged.json` |
 | `make test` | RTL results in `test/results.xml` and waveform in `test/tb.fst` |
+| `make test-packet-gates` | Yosys proof of packet write enables and the receive phase invariant |
 | `make harden` | LibreLane reports in `runs/wokwi/` and local artifacts in `tt_submission/` |
+| `make hold-report` | [Trace hold repairs](docs/hold-repair.md) to the tightest path through each delay cell in `test/output/holds/hold_cells.csv` |
 | `make precheck` | Checks the existing GDS and writes `tt/precheck/reports/results.md` |
 | `make test-gl` | Repeats the tests with the existing IHP gate netlist and cell models |
+| `make power` | VCD-based estimates for 17 workloads and three corners in `test/output/power/power.csv` |
 
 Rebuild after changing the design before running the last two commands.
 The build records the current Git HEAD. Use a clean committed revision for

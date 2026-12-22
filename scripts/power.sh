@@ -21,7 +21,9 @@ for setting in "stopped uart_tx 0 1024" "waiting uart_tx 0 1024" \
                "uart uart_tx 1 5212" "spi spi_mode0 8 833" "pulses pulse_tx 8 4817" \
                "delay delay 0 8192" "guard guard 0 4096" "single spi_mode0 8 833" \
                "pin pin 0 4096" "capture capture 0 4096" "combined combined 0 4096" \
-               "ps2 ps2_rx 0 44000" "spi0 spi_mode0 8 833"; do
+               "ps2 ps2_rx 0 44000" "spi0 spi_mode0 8 833" \
+               "usb_data usb_data 0 4352" "ether_frame ether_frame 0 4272" \
+               "usb_rx usb_rx 0 4352" "ether_rx ether_rx 0 4272"; do
     read -r task program count cycles <<< "$setting"
     opts=("+$task")
     if [[ "$task" == spi || "$task" == single || "$task" == spi0 ]]; then opts+=(+loopback); fi

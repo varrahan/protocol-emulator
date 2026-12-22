@@ -5,21 +5,29 @@ from cocotb.triggers import RisingEdge
 from test import Board, EXAMPLES, Program, pattern
 
 
+def storage_clocks(q):
+    if hasattr(q, "store_clk"):
+        return [q.store_clk]
+    return [q.bank[i].write_clk for i in range(int(q.BANKS.value))]
+
+
 @cocotb.test()
 async def gated_activity(dut):
     b = Board(dut)
     await b.reset()
     ch = dut.user_project.lane0
-    nets = [ch.loader_clk, ch.txq.store_clk, ch.rxq.store_clk, ch.context_clk,
-            ch.exec_clk, ch.timing_clk]
+    nets = [[ch.loader_clk], storage_clocks(ch.txq),
+            storage_clocks(ch.rxq), [ch.context_clk],
+            [ch.exec_clk], [ch.timing_clk]]
     counts = [0] * len(nets)
 
-    async def monitor(i):
+    async def monitor(i, net):
         while True:
-            await RisingEdge(nets[i])
+            await RisingEdge(net)
             counts[i] += 1
 
-    monitors = [cocotb.start_soon(monitor(i)) for i in range(len(nets))]
+    monitors = [cocotb.start_soon(monitor(i, net))
+                for i, clocks in enumerate(nets) for net in clocks]
     p = EXAMPLES["spi_mode0"]()
     await b.load(0, p)
     assert counts[0] == 1 + 16 * len(p.rows)
@@ -112,3 +120,140 @@ async def watchdog_activity(dut):
     assert int(ch.cause.value) == 1
     for task in tasks:
         task.cancel()
+
+
+@cocotb.test()
+async def shared_clock_activity(dut):
+    """Only a request or reset may pulse the core clock when both lanes stop."""
+    b = Board(dut)
+    await b.reset()
+    pulses = 0
+
+    async def monitor():
+        nonlocal pulses
+        while True:
+            await RisingEdge(dut.user_project.core_clk)
+            pulses += 1
+
+    task = cocotb.start_soon(monitor())
+    for _ in range(16):
+        dut.uio_in.value = 0xff
+        dut.ui_in.value = 0x7f
+        await b.cycles(3)
+        dut.uio_in.value = 0
+        dut.ui_in.value = 0
+        await b.cycles(3)
+    assert pulses == 0
+    assert await b.command(7, 15) == 4
+    assert pulses == 1
+    await b.command(1, 1, reject=True)
+    await b.cycles(16)
+    assert pulses == 2
+
+    # One active lane must keep the shared tree running even in a TX wait.
+    await b.load(1, EXAMPLES["spi_mode0"]())
+    await b.command(1, 1)
+    before = pulses
+    await b.cycles(64)
+    assert pulses == before + 64
+    await b.command(1, 2)
+    before = pulses
+    await b.cycles(64)
+    assert pulses == before
+    dut.rst_n.value = 0
+    await b.cycles(2)
+    assert pulses == before + 2
+    task.cancel()
+
+
+@cocotb.test()
+async def packet_clock_isolation(dut):
+    """Clock only the selected lane's packet block while it moves data."""
+    b = Board(dut)
+    await b.reset()
+    ticks = [0, 0, 0]
+
+    async def track(pin, lane):
+        while True:
+            await RisingEdge(pin)
+            ticks[lane] += 1
+
+    top = dut.user_project
+    watchers = [cocotb.start_soon(track(ch.packet_clk, i))
+                for i, ch in enumerate((top.lane0, top.lane1))]
+    watchers.append(cocotb.start_soon(track(top.lane0.stream.count_clk, 2)))
+    p = Program()
+    p.emit("after", 120)
+    p.link("nrz", period=5)
+    p.store_packet(2012, b"data")
+    p.send_packet(2012, 4)
+    p.emit(op="halt")
+    await b.load(0, p)
+    await b.command(1, 1)
+    before = ticks.copy()
+    await b.cycles(100)
+    assert ticks==before
+    await b.until(lambda: not b.host & 16, 240)
+    assert ticks[0]-before[0] >= 160 and ticks[1]==before[1]
+    # Clear on the three descriptor decodes, then count four complete bytes.
+    assert ticks[2]-before[2] == 7
+    idle = ticks.copy()
+    await b.command(1, 9)
+    await b.cycles(50)
+    assert ticks==idle
+    for task in watchers:
+        task.cancel()
+
+
+@cocotb.test()
+async def fifo_bank_clocks(dut):
+    """Check bank edges and data through both FIFOs, including bypass, wrap and clear."""
+    b = Board(dut)
+    await b.reset()
+    for lane, ch in enumerate((dut.user_project.lane0, dut.user_project.lane1)):
+        await b.load(lane, EXAMPLES["spi_mode0"]())
+        tx, rx = [], []
+        tx_clks, rx_clks = storage_clocks(ch.txq), storage_clocks(ch.rxq)
+        banks = len(tx_clks)
+        assert banks in (1, 2, 4) and len(rx_clks) == banks
+        words = 8 // banks
+        written = {}
+
+        async def record(net, index, events):
+            while True:
+                await RisingEdge(net)
+                events.append(index)
+
+        monitors = [cocotb.start_soon(record(clk, i, events))
+                    for clocks, events in ((tx_clks, tx), (rx_clks, rx))
+                    for i, clk in enumerate(clocks)]
+        expected = []
+        for batch in range(2):
+            for i in range(8):
+                await b.enqueue(i + 16*batch)
+                if i:  # The first byte goes directly into front.
+                    addr = len(expected) % 8
+                    expected.append(addr // words)
+                    written[addr] = i + 16*batch
+                # Other bytes on the same clock edge must keep their data.
+                for addr, value in written.items():
+                    if banks == 1:
+                        byte = ch.txq.data[addr]
+                    else:
+                        byte = ch.txq.bank[addr // words].word[addr % words].value
+                    assert int(byte.value) == value
+                assert tx == expected
+            await b.command(1, 1)
+            # Wire each channel's MOSI to its own MISO. Distinct bytes
+            # expose accidental overwrites in either direction.
+            for _ in range(880):
+                dut.uio_in.value = (b.out & 0x22) << 1
+                await b.cycles()
+            await b.command(1, 2)
+            assert tx == rx == expected
+            for i in range(8):
+                assert await b.receive() == i + 16*batch
+        await b.command(1, 0)
+        assert tx == rx == expected
+        for task in monitors:
+            task.cancel()

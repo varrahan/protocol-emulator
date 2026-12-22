@@ -4,10 +4,13 @@ In Ubuntu or WSL, run `make setup` then `make check` from the repository root.
 The [tool tests](test_tools.py) check image encoding, branch and dispatch
 bounds, input validation, timeouts and rejection. [cocotb](test.py) drives only
 the top-level pins at 16,666 ps per clock. It uses the IHP functional SRAM model
-in both RTL and gate simulations.
+in both RTL and gate simulations. The [clock trim tests](test_clock_trim.py)
+exercise the balancing chain selection, protected leaves, fanout limit and
+rejection of unintended clock changes.
 
 | Test | Observations |
 | --- | --- |
+| Stopped wake-up | Toggle pins and inactive payload bits, check live debug, ACK timing and the first edge after single and simultaneous starts. Deselect and retry an invalid START |
 | Capture reset | Read all four width nibbles on each channel immediately after power-up reset and require zero before any program is loaded |
 | Host driver | Load the actual SPI image through the blocking Python driver, tie MOSI to MISO in the testbench, queue a byte and read it back |
 | Full table | Load 256 rows, reject an extra nibble, jump to the last address and check the outputs |
@@ -38,7 +41,28 @@ in both RTL and gate simulations.
 | Predicate wake-up | After 1,024 clocks, use a one-clock pin pulse to trigger a compare. Check the next branch, timing, TX arrival, stop, restart and deselection |
 | Timed interrupt | Interrupt a long wait, measure the next delay, branch on a miss and verify writes on every matched self-loop |
 
-The two RTL-only [activity tests](power_checks.py) check ring writes,
+The five RTL-only [activity tests](power_checks.py) count gated clock
+edges. The shared gate stays closed for 96 cycles of input noise, pulses
+once per stopped command (including rejection), clocks every cycle with
+one lane waiting on TX, closes after STOP and reopens on reset.
+
+The [standalone FIFO sweep](fifo_tb.v) runs with `make test-fifo` and
+as part of `make check`. It reaches each read position and occupancy, then
+exercises every legal combination of push and pop. It compares the queue
+with a list model, checks storage pulses and drains every result in order.
+The sweep covers 264 cases in 6,400 cycles.
+
+The cocotb FIFO test watches the storage clocks of all four queues.
+Two full batches of distinct bytes wrap the pointer and exercise every
+byte, including boundaries in the optional split arrays. SPI loopback checks the bytes in order while the test also
+checks that inactive bytes keep their contents. The first byte goes
+directly to the front register. Clear leaves the backing clocks quiet.
+
+The physical tests in [test_hold_eco.py](test_hold_eco.py) exercise
+the data-net filters and slack calculation. They check for changed
+primary-clock loads, geometry, routing rules, via types and patch offsets.
+
+The channel tests check ring writes,
 clocked loader cycles, 128 stopped clocks and a 64-clock empty TX wait.
 Status reads leave the stopped execution bank idle. Each host TX nibble
 clocks that bank once and leaves its timing counters idle.
@@ -46,9 +70,39 @@ After the initial setup, each SPI byte takes 104 system clocks, 19 execution
 clocks, 103 timing clocks and three SRAM reads. The testbench starts the
 clock low to latch reset before the first rising edge. [clock_gate.v](clock_gate.v)
 is a low-phase latch model for RTL simulation. The routed netlist uses the
-IHP library cells. Both flows run the same 31 functional tests.
-`make check-layout` also runs a min/max path check on every integrated gate enable and
-checks for minimum clock pulse-width and period violations.
+IHP library cells. Both flows run the same 45 functional cases from
+[test.py](test.py) and [packet_checks.py](packet_checks.py).
+[field_checks.py](field_checks.py) monitors all eight packet configuration
+clocks and their data in both flows. It checks the four independent writes,
+a timeout during decode, lane isolation and clearing the configuration.
+
+The second test in [field_checks.py](field_checks.py) counts setup,
+byte, result and symbol clocks on both channels during each packet
+workload. It checks the turnaround and gap counts and waits another 100
+cycles to catch stray clocks. With the ASIC tools installed,
+`make test-packet-gates` runs [Yosys SAT](packet_gates.ys) on the RTL.
+It proves the legal receive phases are invariant and that every changed
+word in the four banks has its enable asserted. The 40 assertions include
+reset, cancellation, edge-driven operation and the three moved counters.
+
+`make check-layout` reconstructs each permitted clock bypass and downsize
+from the routed netlists. It checks one ×8 primary driver and the planned
+×1 and ×2 buffers against the physical layout. It requires 35 gates with
+single-gate FIFO storage and traces each of the 256 FIFO backing bits,
+256 CRC configuration bits and 692 other packet registers to the
+intended clock source. It checks every enable for setup and hold, along
+with minimum clock pulse width and period.
+
+For hold pruning the checker compares the primary clock route, the
+removed and added cell names and the destination list against the
+selection report. It requires disjoint downstream pins and at least
+110 ps in the individual and combined data screens. Direct register
+loads also need 10 ps of headroom. A separate preview uses the intended
+clock sizes and bypasses and requires 130 ps, including alternate
+paths to the same register. For final signoff the checker reads
+the new extraction without screening overrides. It requires at least
+110 ps on every timed destination downstream of a removal, including
+alternate fanout paths. The whole-chip test uses the original SDC.
 
 The watchdog tests replace a 16-clock deadline with a one-clock deadline
 and check that the interrupt fires before the original deadline. They also
@@ -62,12 +116,16 @@ the final edge. A pin-only abort consumes no watchdog pulses.
 Run `make power` after a successful hardening run. The driver in
 [scripts/power.sh](../scripts/power.sh) simulates the routed netlist with
 [power_tb.v](power_tb.v). Both channels load the same [program](power_program.py).
-The thirteen cases cover stopped channels, waiting for TX, a UART frame,
+The seventeen cases cover stopped channels, waiting for TX, a UART frame,
 dual SPI loopback, pulse transmission, two 4,096-clock delays, a deadline
 while waiting on a pin and one SPI loopback with the other channel stopped.
 They also cover a pin-only guard, a 2,048-clock pulse with and without a
 deadline and a 15 kHz PS/2 frame with a deadline active during reception.
 The single-channel SPI test is repeated on the other channel with identical bytes.
+Two dual-channel workloads send a USB data packet and a minimum-length
+Manchester Ethernet frame. Both check the drive mask and exact active duration.
+Two more receive the corresponding reference waveforms, check for
+unexpected output drive and verify the status, busy flag and byte count.
 The benchmark checks acknowledgement, running status, FIFO occupancy,
 timer edges, guard state, captured width and the received PS/2 byte.
 It excludes configuration and FIFO prefill. The initial
@@ -95,3 +153,22 @@ Each simulation replaces `test/results.xml` and `test/tb.fst`. Inspect the
 waveform with `gtkwave test/tb.fst` or `surfer test/tb.fst`. The physical
 precheck is a separate target, `make precheck`. Run `make verify` for the full
 sequence.
+
+## Packet checks
+
+[packet_checks.py](packet_checks.py) runs against both the RTL and the
+functional gate netlist. Its USB reference computes the CRC by MSB-first
+division. Its Ethernet reference uses zlib. The fixtures drive the public
+pins using independent clock phases, perturbed USB bit cells, changes of
+carrier, unsolicited packets and deliberate errors. They verify the full
+1,518-byte frame boundary, address filtering, USB token retries, buffer
+bounds, packet clock cancellation and simultaneous channel activity.
+The PHY model is digital and does not measure real board setup or hold.
+
+```sh
+make -B -C test COCOTB_TEST_MODULES=packet_checks
+python -m cocotb_tools.check_results test/results.xml
+```
+
+Run these commands from the activated project virtual environment. The
+ordinary `make check` and `make test-gl` targets already include this suite.

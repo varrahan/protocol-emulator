@@ -1,7 +1,7 @@
 # Execution clock gating at 60 MHz
 
 This historical study covers the twelve-gate layout used as the reference
-for [watchdog clock gating](power.md).
+for [watchdog clock gating](power-watchdog.md).
 
 The final design reduces estimated core power in all 24 comparisons.
 At the typical corner, stopped power falls from 1.820 to 0.588 mW and an

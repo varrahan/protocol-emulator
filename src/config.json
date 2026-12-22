@@ -13,27 +13,42 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "CTS_SINK_CLUSTERING_SIZE": 7,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.95,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.45,
+  "PL_RESIZER_SETUP_REPAIR_TNS_PCT": 100,
+  "GRT_RESIZER_SETUP_REPAIR_TNS_PCT": 100,
+  "//": "Place the logic first, then rebuild signal buffers for the physical loads.",
+  "PL_ROUTABILITY_DRIVEN": false,
+  "DESIGN_REPAIR_REMOVE_BUFFERS": true,
+  "OPENROAD_THREADS": 6,
+  "PL_TARGET_DENSITY_PCT": 57,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "60 MHz, rounded down to a whole picosecond for timing margin.",
   "CLOCK_PERIOD": 16.666,
+  "//": "Build at x2, size the primary driver after CTS, then trim selected stages after hold repair.",
+  "CTS_ROOT_BUFFER": "sg13cmos5l_buf_2",
+  "CTS_CLK_BUFFERS": ["sg13cmos5l_buf_2"],
   "CTS_DISTANCE_BETWEEN_BUFFERS": 75,
 
   "//": "Give the resizer extra headroom for the SRAM input transition limits.",
   "PNR_SDC_FILE": "dir::pnr.sdc",
   "SIGNOFF_SDC_FILE": "dir::signoff.sdc",
 
-  "//": "Buffer long routes to and from the two wide SRAMs.",
-  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 160,
+  "//": "Guide long vertical SRAM branches to Metal4 and preserve local routing space.",
+  "SRAM_BUS_GUIDES": true,
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 430,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
-  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 150,
-  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 35,
-  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 25,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 350,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 25,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 20,
 
-  "//": "Hold slack margin - Increase them in case you are getting hold violations.",
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.135,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+  "//": "Defer marginal hold repairs to global routing. Signoff uses the unmodified TT constraints.",
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.04,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.12,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
@@ -43,11 +58,17 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
-  "//": "IHP SRAM power and verification follow TinyTapeout/ttihp-cmos5l-sram-example.",
   "meta": {
     "flow": "Classic",
     "substituting_steps": {
-      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "+OpenROAD.CTS": "Project.SizeClockInput",
+      "+OpenROAD.DetailedRouting": "Project.HoldExtraction",
+      "+Project.HoldExtraction": "Project.PruneHold",
+      "+Project.PruneHold": "Project.RoutePruned",
+      "+Project.RoutePruned": "Project.TrimClocks",
+      "+Project.TrimClocks": "Project.RouteClocks",
+      "+OpenROAD.ResizerTimingPostGRT": "Project.SizeSramDrivers"
     }
   },
   "MACROS": {
