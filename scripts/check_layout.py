@@ -53,8 +53,8 @@ for name in (
 ):
     if int(metrics[name]) != 0:
         raise SystemExit(f"{name} = {metrics[name]}")
-if int(metrics["design__instance__count__macros"]) != 2:
-    raise SystemExit("Expected two SRAM macros")
+if int(metrics["design__instance__count__macros"]) != 4:
+    raise SystemExit("Expected four SRAM banks")
 
 sta, = run.glob("*-openroad-stapostpnr")
 for corner in corners:

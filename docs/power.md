@@ -1,6 +1,6 @@
 # Revision 3 shared clock gate power at 60 MHz
 
-For the latest revision 4 power estimates, see [packet bank and clock trimming results](packet-banks.md).
+For the latest revision 4 power estimates, see the [paired SRAM power audit](sram-power-audit.md).
 
 The shared clock gate reduces estimated stopped core power by
 **46.8% slow, 44.6% typical and 36.0% fast**. It preserves both

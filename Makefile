@@ -6,7 +6,7 @@ export LIBRELANE_VERSION := 3.1.0rc1
 TT := .venv/bin/python tt/tt_tool.py --pdk $(PDK)
 EDA := bash scripts/eda.sh
 
-.PHONY: check setup setup-asic config lint test test-tools test-fifo harden check-layout precheck test-gl verify power hold-report test-packet-gates
+.PHONY: check setup setup-asic config lint test test-tools test-fifo harden check-layout precheck test-gl verify power power-audit hold-report test-packet-gates
 
 check: config lint test-tools test-fifo test
 
@@ -23,7 +23,7 @@ lint:
 	$(MAKE) -C test lint
 
 test-tools:
-	python -m pytest -q test/test_tools.py test/test_hold_eco.py test/test_clock_trim.py
+	python -m pytest -q test/test_tools.py test/test_hold_eco.py test/test_clock_trim.py test/test_sram_energy.py test/test_power_audit.py
 
 test-fifo:
 	mkdir -p test/output
@@ -49,6 +49,10 @@ hold-report:
 
 power:
 	bash scripts/power.sh
+
+power-audit:
+	@test -n "$(CONTROL)" || { echo "Set CONTROL to the previous routed 256x64 run" >&2; exit 1; }
+	python scripts/replay_power.py --control "$(CONTROL)" --split "$(or $(RUN),runs/wokwi)" --jobs "$(or $(JOBS),4)"
 
 precheck:
 	$(EDA) bash -c 'cd tt/precheck && source ../../.venv-precheck/bin/activate && \

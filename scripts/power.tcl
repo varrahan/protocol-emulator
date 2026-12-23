@@ -9,5 +9,7 @@ read_sdc $::env(CONSTRAINTS)
 read_vcd -scope power_tb/dut $::env(ACTIVITY)
 report_activity_annotation
 report_power -digits 6
-report_power -instances [get_cells *sram] -digits 6
+set banks [get_cells {lane0.sram_lo lane0.sram_hi lane1.sram_lo lane1.sram_hi}]
+if {[llength $banks] != 4} {error "Expected four SRAM power totals"}
+report_power -instances $banks -digits 6
 exit

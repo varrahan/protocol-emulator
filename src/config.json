@@ -68,51 +68,58 @@
       "+Project.PruneHold": "Project.RoutePruned",
       "+Project.RoutePruned": "Project.TrimClocks",
       "+Project.TrimClocks": "Project.RouteClocks",
+      "+Project.RouteClocks": "Project.ExportPowerPins",
       "+OpenROAD.ResizerTimingPostGRT": "Project.SizeSramDrivers"
     }
   },
   "MACROS": {
-    "RM_IHPSG13_1P_256x64_c2_bm_bist": {
+    "RM_IHPSG13_1P_256x32_c2_bm_bist": {
       "instances": {
-        "lane0.sram": {
-          "location": [
-            48.32,
-            3.78
-          ],
+        "lane0.sram_lo": {
+          "location": [14.6, 3.78],
           "orientation": "FS"
         },
-        "lane1.sram": {
-          "location": [
-            902.56,
-            3.78
-          ],
+        "lane0.sram_hi": {
+          "location": [441.72, 3.78],
+          "orientation": "FS"
+        },
+        "lane1.sram_lo": {
+          "location": [868.84, 3.78],
+          "orientation": "FS"
+        },
+        "lane1.sram_hi": {
+          "location": [1295.96, 3.78],
           "orientation": "FS"
         }
       },
       "gds": [
-        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x64_c2_bm_bist.gds"
+        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x32_c2_bm_bist.gds"
       ],
       "lef": [
-        "dir::RM_IHPSG13_1P_256x64_c2_bm_bist.lef"
+        "dir::RM_IHPSG13_1P_256x32_c2_bm_bist.lef"
       ],
       "lib": {
         "*_typ_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_typ_1p20V_25C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_typ_1p20V_25C.lib"
         ],
         "*_fast_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_fast_1p32V_m55C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_fast_1p32V_m55C.lib"
         ],
         "*_slow_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_slow_1p08V_125C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_slow_1p08V_125C.lib"
         ]
       }
     }
   },
   "PDN_MACRO_CONNECTIONS": [
-    "lane0.sram VPWR VGND VDD! VSS!",
-    "lane0.sram VPWR VGND VDDARRAY! VSS!",
-    "lane1.sram VPWR VGND VDD! VSS!",
-    "lane1.sram VPWR VGND VDDARRAY! VSS!"
+    "lane0.sram_lo VPWR VGND VDD! VSS!",
+    "lane0.sram_lo VPWR VGND VDDARRAY! VSS!",
+    "lane0.sram_hi VPWR VGND VDD! VSS!",
+    "lane0.sram_hi VPWR VGND VDDARRAY! VSS!",
+    "lane1.sram_lo VPWR VGND VDD! VSS!",
+    "lane1.sram_lo VPWR VGND VDDARRAY! VSS!",
+    "lane1.sram_hi VPWR VGND VDD! VSS!",
+    "lane1.sram_hi VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,

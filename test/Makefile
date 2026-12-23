@@ -10,12 +10,13 @@ PROJECT_SOURCES = project.v protocol_channel.v packet_engine.v serial_transfer.v
 
 # Same IHP functional model in RTL and netlist simulations.
 VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
-VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_256x64_c2_bm_bist.v
+VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_256x32_c2_bm_bist.v
 COMPILE_ARGS += -DSIM -DFUNCTIONAL
 
 ifneq ($(GATES),yes)
 
-# RTL simulation:
+# RTL simulation with a monolithic reference for each split memory.
+VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_256x64_c2_bm_bist.v
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(CURDIR)/clock_gate.v $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 

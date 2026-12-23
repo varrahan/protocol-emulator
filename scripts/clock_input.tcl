@@ -60,39 +60,15 @@ proc trim_latency {sink n} {
     }
 }
 
-# Advance each SRAM clock to reduce hold padding on the wide write bus
-# and give the SRAM read path more setup time.
+# Each SRAM is now the only output of a dedicated integrated gate.
+# Keep those local gated branches intact.
 set block [ord::get_db_block]
-# All characterized FIFO layouts have independent final SRAM chains.
-# Check the gate count and branch topology before changing their latency.
-set stores 0
-foreach inst [$block getInsts] {
-    if {[string match *.store_gate [$inst getName]]} {incr stores}
-}
-if {$stores ni {4 8 16}} {error "Unexpected FIFO clock tree with $stores store gates"}
-set sram0 [[$block findInst lane0.sram] findITerm A_CLK]
-set sram1 [[$block findInst lane1.sram] findITerm A_CLK]
-if {[[$sram0 getNet] getId] == [[$sram1 getNet] getId]} {
-    error "Recharacterize shared SRAM clock branch"
-}
 foreach lane {lane0 lane1} {
-    # With the four packet banks the two SRAM chains have six
-    # private stages each. Keep two on lane 0 and three on lane 1.
-    set advance [expr {$stores == 4 && $lane eq "lane1" ? 3 : 4}]
-    trim_latency [[$block findInst $lane.sram] findITerm A_CLK] $advance
-    # The shared leaf branches now lack independent removable stages.
-    if {$stores == 4} {continue}
-
-    # Follow the characterized branch and leaf in each clock tree.
-    # Two banks group execution with RX. Four move the SRAM branch
-    # from the loader to a timing leaf.
-    set branch [expr {$stores == 8 ? "exec_gate" : "context_gate"}]
-    set tap [expr {$stores == 16 ? "timing_gate" : "loader_gate"}]
-    set leaf [clock_driver [[$block findInst $lane.$tap] findITerm CLK] clkbuf_leaf_*]
-    if {$leaf eq "NULL"} {error "Missing $lane.$tap clock leaf"}
-    set branch_pin [[$block findInst $lane.$branch] findITerm CLK]
-    trim_latency $branch_pin 2
-    trim_latency [$leaf findITerm A] 1
+    foreach half {lo hi} {
+        set ram [$block findInst $lane.sram_$half]
+        set gate [$block findInst $lane.sram_${half}_gate]
+        if {$ram eq "NULL" || $gate eq "NULL"} {error "Missing SRAM or gate on $lane $half"}
+    }
 }
 
 # The other branch directly on the external clock drives the always-on

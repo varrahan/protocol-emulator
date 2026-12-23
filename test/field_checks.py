@@ -122,3 +122,66 @@ async def packet_bank_clocks(dut):
     finally:
         for task in tasks:
             task.cancel()
+
+
+@cocotb.test()
+async def split_sram_clocks(dut):
+    """Full program rows, single-half packet accesses and no idle pulses."""
+    from cocotb.utils import get_sim_time
+
+    board = Board(dut)
+    await board.reset()
+    chip = dut.user_project
+    if hasattr(chip, "lane0"):
+        cells = [[getattr(ch, "sram_" + half) for half in ("lo", "hi")]
+                 for ch in (chip.lane0, chip.lane1)]
+    else:
+        nets = {h._name: h for h in chip if ".sram_" in h._name}
+        cells = [[nets[f"lane{i}.sram_{half}"] for half in ("lo", "hi")]
+                 for i in range(2)]
+    traces = [{}, {}]
+
+    async def record(i, half):
+        # Icarus resolves children of escaped flat instance names by iteration.
+        pins = {h._name: h for h in cells[i][half]}
+        while True:
+            await RisingEdge(pins["A_CLK"])
+            event = traces[i].setdefault(get_sim_time(unit="ps"), {})
+            assert half not in event
+            event[half] = (int(pins["A_ADDR"].value), int(pins["A_WEN"].value))
+
+    jobs = [cocotb.start_soon(record(i, half)) for i in range(2) for half in range(2)]
+    try:
+        # Cross both a bank and a word boundary. End exactly at byte 2047.
+        base = [2039, 2035]
+        data = [bytes.fromhex("83d6c157be024519"), bytes.fromhex("c10d5fa869b4e327")]
+        for i in range(2):
+            p = Program()
+            p.store_packet(base[i], data[i][:4])
+            p.store_packet(2044, data[i][4:])
+            p.drain_packet(base[i], 4)
+            p.drain_packet(2044, 4)
+            p.emit(op="halt")
+            await board.load(i, p)
+            assert list(traces[i].values()) == [
+                {0: (j, 1), 1: (j, 1)} for j in range(len(p.rows))]
+            traces[i].clear()
+        await board.command(1, 3)
+        await board.cycles(180)
+        for i in range(2):
+            events = list(traces[i].values())
+            rows = [a for a in events if len(a) == 2]
+            assert rows[:5] == [{0: (j, 0), 1: (j, 0)} for j in range(5)]
+            assert all(a[0] == a[1] and a[0][1] == 0 for a in rows)
+            addresses = [*range(base[i], base[i]+4), *range(2044, 2048)]
+            expected = [{(a >> 2) & 1: (a >> 3, wr)} for wr in (1, 0) for a in addresses]
+            assert [a for a in events if len(a) == 1] == expected
+            traces[i].clear()
+            await board.command(0, i)
+            assert await board.command(7, 13) == 8
+            assert bytes([await board.receive() for _ in range(8)]) == data[i]
+        await board.cycles(100)
+        assert traces == [{}, {}]
+    finally:
+        for job in jobs:
+            job.cancel()

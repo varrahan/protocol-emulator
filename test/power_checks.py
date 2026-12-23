@@ -38,7 +38,7 @@ async def gated_activity(dut):
     await b.cycles(3)
     initial = counts.copy()
     for _ in range(64):
-        assert int(ch.sram.A_MEN.value) == int(ch.sram.A_REN.value) == 0
+        assert int(ch.enable_lo.value) == int(ch.enable_hi.value) == 0
         await b.cycles()
     assert counts == initial, "empty TX predicate clocked"
     await b.command(1, 2)
@@ -54,7 +54,8 @@ async def gated_activity(dut):
     initial = counts.copy()
     reads = 0
     for _ in range(1 + 3*104):
-        reads += int(ch.sram.A_REN.value)
+        assert ch.enable_lo.value == ch.enable_hi.value
+        reads += int(ch.enable_lo.value) & int(ch.sram_lo.A_REN.value)
         await b.cycles()
     assert reads == 1 + 3*3  # idle setup plus pull, descriptor and push per byte
     assert counts[:3] == [1 + 16 * len(p.rows), 2, 2]

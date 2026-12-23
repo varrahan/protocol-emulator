@@ -11,8 +11,10 @@ import subprocess
 
 if __package__:
     from .hold_eco import GUARD_NS
+    from .clock_trim import read_tree
 else:
     from hold_eco import GUARD_NS
+    from clock_trim import read_tree
 
 
 def at_corner(table, corner):
@@ -145,6 +147,33 @@ def check_bank_clocks(flops, banks):
     print(f"Verified {len(expected)} FIFO flops, {64 // banks} per storage gate")
 
 
+def check_sram_clocks(tree):
+    """Require a dedicated gate under the common core gate for every half."""
+    def driver(n):
+        parent = tree[n][1]
+        seen = {n}
+        while parent in tree and tree[parent][0].startswith("buf_"):
+            if parent in seen:
+                raise ValueError(f"SRAM clock loop at {parent}")
+            seen.add(parent)
+            parent = tree[parent][1]
+        return parent
+
+    banks = {f"lane{i}.sram_{side}" for i in range(2) for side in ("lo", "hi")}
+    if {n for n, (master, _, _) in tree.items() if master.startswith("1P_")} != banks:
+        raise ValueError("Expected two physical banks on each lane")
+    for bank in sorted(banks):
+        gate = bank + "_gate"
+        if (tree[bank][0] != "1P_256x32_c2_bm_bist" or driver(bank) != gate or
+                gate not in tree or tree[gate][0] != "lgcp_1" or driver(gate) != "core_gate"):
+            raise ValueError(f"Wrong SRAM clock or master on {bank}")
+    sources = {n + "_gate" for n in banks}
+    for name, (cell, _, _) in tree.items():
+        if cell.startswith(("lgcp_", "dfrbpq_")) and driver(name) in sources:
+            raise ValueError(f"Unexpected SRAM clock consumer {name}")
+    print("Verified four independent SRAM bank gates under the shared core clock")
+
+
 def fifo_banks(config):
     """Read the requested storage layout independently of the routed gates."""
     channel, = [Path(p) for p in config["VERILOG_FILES"] if Path(p).name == "protocol_channel.v"]
@@ -189,7 +218,7 @@ def check(run):
     gates = set(re.findall(r"\bsg13cmos5l_lgcp_1\s+\\?(\S+)\s+\(", text))
     required = {f"lane{n}.{gate}" for n in range(2) for gate in (
         "loader_gate", "context_gate", "exec_gate", "timing_gate",
-        "watchdog_gate", "packet_gate", "stream.count_gate",
+        "watchdog_gate", "packet_gate", "stream.count_gate", "sram_lo_gate", "sram_hi_gate",
     )}
     required.update(f"lane{n}.stream.{field}_gate" for n in range(2) for field in (*PACKET_FIELDS, *PACKET_BANKS))
     banks = fifo_banks(config)
@@ -204,6 +233,7 @@ def check(run):
     if gates != required:
         raise SystemExit(f"Integrated clock gate mismatch {sorted(required ^ gates)}")
     flops, parents = clock_sources(text)
+    check_sram_clocks(read_tree(text))
     check_bank_clocks(flops, banks)
     check_packet_clocks(flops, parents)
     check_packet_banks(flops, parents)

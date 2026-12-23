@@ -3,7 +3,7 @@
 # and hold cells. Stop at logic, registers, other macros or external pins.
 proc sram_bus_nets {block} {
     set nets {}
-    foreach inst {lane0.sram lane1.sram} {
+    foreach inst {lane0.sram_lo lane0.sram_hi lane1.sram_lo lane1.sram_hi} {
         foreach pin [[$block findInst $inst] getITerms] {
             if {![regexp {^A_(DIN|DOUT|BM|ADDR)\[} [[$pin getMTerm] getName] -> bus]} {continue}
             set forward [expr {$bus eq "DOUT"}]

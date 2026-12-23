@@ -13,6 +13,12 @@ if {[info exists ::env(HOLD_MASK)]} {
     # New short paths can bypass all existing repair cells. Record
     # register data pin margins for the final selection at each corner.
     if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf}} {
+        foreach pin [get_pins *sram_*/A_*] {
+            set name [get_full_name $pin]
+            if {[regexp {/A_(DIN|BM|ADDR|REN|WEN)} $name]} {
+                puts "RAM_MARGIN $name [get_property $pin slack_min] [get_property $pin slack_max]"
+            }
+        }
         foreach pin [get_pins */D] {
             puts "D_MARGIN [get_full_name $pin] [get_property $pin slack_min] [get_property $pin slack_max]"
         }
@@ -26,6 +32,9 @@ report_worst_slack -min -digits 6
 # A delay can feed several paths, including paths other than the
 # worst one in the individual report. Record every possible endpoint.
 if {[info exists ::env(HOLD_DESTINATIONS)]} {
+    puts "SRAM_ELECTRICAL_BEGIN"
+    report_check_types -max_slew -max_capacitance -violators -digits 6
+    puts "SRAM_ELECTRICAL_END"
     foreach pin [get_pins hold*/X] {
         set ends {}
         foreach sink [get_fanout -from $pin -flat -endpoints_only -trace_arcs all] {

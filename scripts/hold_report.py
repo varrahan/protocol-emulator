@@ -69,7 +69,7 @@ def attribute(block, regs, stages):
         src = clock_branch(points[:clk])
         launch_time = float(points[clk][1])
     dst = clock_branch(capture)
-    if end.endswith(".sram"):
+    if end.endswith((".sram", ".sram_lo", ".sram_hi")):
         kind = "sram_input"
     elif "clock gating-check" in launch:
         kind = "gate_enable"

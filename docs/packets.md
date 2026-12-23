@@ -2,7 +2,7 @@
 
 [Examples](../examples/packets.py) · [Assembler](../tools/assembler.py) ·
 [RTL](../src/packet_engine.v) · [Pin tests](../test/packet_checks.py) ·
-[Physical results](packet-banks.md)
+[Physical results](sram-banks.md)
 
 A channel runs one program at a time. A packet operation takes the SRAM port
 until it finishes or a guard interrupts it. The other channel continues to run.
@@ -44,9 +44,10 @@ experiment are incompatible with this encoding.
 Each channel has 2,048 bytes of SRAM. Its program starts at address zero,
 occupying eight bytes per row. A program of N rows may access bytes 8N
 through 2047. Packet addresses are byte offsets and need no alignment.
-The loader writes a complete instruction at once. The packet engine selects
-one of the eight byte lanes with the SRAM bit mask. No additional memory
-macro is required.
+The loader writes both 32-bit banks together. The packet engine clocks
+the bank selected by address bit 2. For writes, a bit mask selects one
+of its four bytes. Reads select the returning byte with the saved offset.
+See [SRAM bank clocks](architecture.md#sram-bank-clocks).
 
 * `store_packet(a, b"abcd")` writes exactly four literal bytes. Omitting
   the second argument writes one byte from TX. `read_packet(a)` copies one

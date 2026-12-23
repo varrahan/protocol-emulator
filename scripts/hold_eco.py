@@ -7,7 +7,7 @@ import re
 
 GUARD_NS = 0.110
 # Keep additional margin for estimating a post-trim layout on pre-trim RC.
-PREVIEW_NS = GUARD_NS + 0.020
+PREVIEW_NS = GUARD_NS + 0.030
 
 
 def primary_net(path):

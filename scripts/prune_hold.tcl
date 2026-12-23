@@ -78,7 +78,65 @@ close $f
 global_route -start_incremental
 foreach name $names {prune_hold $block $name}
 puts "Removed [llength $names] data hold cells"
-# Protect short register inputs exposed by extraction, including paths
+# Use the first extracted route to find long gated clock branches and
+# overloaded read outputs. Never add a driver on the primary clock.
+proc repair_sram_drivers {block} {
+    set reports [glob -directory $::env(STEP_DIR) single-nom_*.rpt]
+    if {[llength $reports] != 3} {error "Missing SRAM electrical checks"}
+    set ports {}
+    foreach report $reports {
+        set f [open $report r]
+        set ended 0
+        while {[gets $f line] >= 0} {
+            if {$line eq "SRAM_ELECTRICAL_END"} {set ended 1; break}
+            if {[regexp {^(lane[01]\.sram_(lo|hi)/A_(CLK|DOUT\[[0-9]+\]))\s+.*\(VIOLATED\)} $line -> pin]} {
+                lappend ports $pin
+            }
+        }
+        close $f
+        if {!$ended} {error "Incomplete SRAM electrical report"}
+    }
+    set ports [lsort -unique $ports]
+    foreach pin $ports {
+        lassign [split $pin /] name term
+        set ram [$block findInst $name]
+        set iterm [$ram findITerm $term]
+        set net [$iterm getNet]
+        set driver [$net getFirstOutput]
+        set clock [expr {$term eq "A_CLK"}]
+        if {$clock && ([[$driver getInst] getName] ne "${name}_gate" ||
+                       [$net getSigType] ne "CLOCK")} {error "Unexpected SRAM clock driver on $pin"}
+        if {!$clock && [$driver getId] != [$iterm getId]} {error "Unexpected SRAM read driver on $pin"}
+        lassign [$driver getAvgXY] valid x y
+        if {!$valid} {error "Missing SRAM driver coordinates for $pin"}
+        if {$clock} {
+            # Split the route near the ICG to reduce the load on its ×1 output.
+            lassign [$iterm getAvgXY] valid u v
+            if {!$valid} {error "Missing SRAM clock pin coordinates"}
+            set x [expr {round((5*$x+$u)/6.0)}]
+            set y [expr {round((5*$y+$v)/6.0)}]
+            set prefix clkbuf_sram_
+        } else {
+            set y [expr {[[$ram getBBox] yMax]+25000}]
+            set prefix readbuf_eco_
+        }
+        set signal [get_nets -of_objects [get_pins $pin]]
+        if {[llength $signal] != 1} {error "Missing SRAM connection at $pin"}
+        if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+        puts "Isolating extracted SRAM load $pin"
+        insert_buffer -buffer_cell sg13cmos5l_buf_2 -net $signal \
+            -buffer_name $prefix -net_name sram_branch_ \
+            -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
+        if {$clock} {
+            if {[[$driver getNet] getId] == [[$iterm getNet] getId]} {error "Missing clock buffer at $pin"}
+            [$driver getNet] setSigType CLOCK
+            [$iterm getNet] setSigType CLOCK
+        }
+    }
+    return [llength $ports]
+}
+
+# Protect short SRAM and register inputs exposed by extraction, including paths
 # without a delay cell. Allow for additional skew on the resized clock
 # branches. Protect inputs close to the limit in either delay model.
 proc protect_inputs {block} {
@@ -88,83 +146,76 @@ proc protect_inputs {block} {
     foreach report $reports {
         set f [open $report r]
         while {[gets $f line] >= 0} {
-            if {![regexp {^D_MARGIN (\S+)/D (\S+) (\S+)$} $line -> name hold setup]} {continue}
-            if {![info exists checks($name)]} {
-                set checks($name) 0
-                set min_hold($name) Inf
-                set min_setup($name) Inf
+            if {![regexp {^(D_MARGIN|RAM_MARGIN) (\S+) (\S+) (\S+)$} $line -> type pin hold setup]} {continue}
+            if {![info exists checks($pin)]} {
+                set checks($pin) 0
+                set min_hold($pin) Inf
+                set min_setup($pin) Inf
             }
-            incr checks($name)
-            set min_hold($name) [expr {min($min_hold($name), $hold)}]
-            set min_setup($name) [expr {min($min_setup($name), $setup)}]
+            incr checks($pin)
+            set min_hold($pin) [expr {min($min_hold($pin), $hold)}]
+            set min_setup($pin) [expr {min($min_setup($pin), $setup)}]
         }
         close $f
     }
-    if {![array size checks]} {error "Missing extracted register input margins"}
+    if {[llength [array names checks lane*.sram_*/A_*]] != 296} {
+        error "Missing split SRAM timing reports"
+    }
     set count 0
-    foreach name [lsort [array names checks]] {
-        if {$min_hold($name) >= 0.075} {continue}
+    foreach pin [lsort [array names checks]] {
+        lassign [split $pin /] name term
         set reg [$block findInst $name]
-        if {$reg eq "NULL" || ![string match sg13cmos5l_dfrbpq_* [[$reg getMaster] getName]]} {continue}
-        set net [[$reg findITerm D] getNet]
-        if {$checks($name) != 6 || $min_setup($name) < 1.0 ||
-            [llength [$net getITerms]] != 2 || [llength [$net getBTerms]] ||
-            [$net getSigType] ne "SIGNAL"} {
-            error "Recheck timing or fanout before padding $name/D"
+        if {$reg eq "NULL"} {error "Missing input $pin"}
+        set master [[$reg getMaster] getName]
+        set memory [string match RM_IHPSG13_1P_256x32_* $master]
+        if {!$memory && ![string match sg13cmos5l_dfrbpq_* $master]} {continue}
+        if {$checks($pin) != 6} {error "Incomplete corner coverage on $pin"}
+        if {$min_hold($pin) >= 0.075} {continue}
+        set input [$reg findITerm $term]
+        set net [$input getNet]
+        if {$min_setup($pin) < 1.0 || [llength [$net getITerms]] != 2 ||
+            [llength [$net getBTerms]] || [$net getSigType] ne "SIGNAL"} {
+            error "Recheck timing or fanout before padding $pin"
         }
         if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
-        set input [get_nets -of_objects [get_pins "$name/D"]]
-        lassign [$reg getLocation] x y
-        puts "Padding $name/D, projected hold $min_hold($name) ns, setup $min_setup($name) ns"
-        insert_buffer -buffer_cell sg13cmos5l_dlygate4sd3_1 -net $input \
+        set signal [get_nets -of_objects [get_pins $pin]]
+        if {[llength $signal] != 1} {error "Missing input net for $pin"}
+        if {$memory} {
+            # Aim just beyond the FS macro's upper pin edge.
+            lassign [$input getAvgXY] valid x y
+            if {!$valid} {error "Unplaced SRAM pin $pin"}
+            set y [expr {[[$reg getBBox] yMax]+12000}]
+        } else {
+            lassign [$reg getLocation] x y
+        }
+        puts "Padding $pin, projected hold $min_hold($pin) ns, setup $min_setup($pin) ns"
+        insert_buffer -buffer_cell sg13cmos5l_dlygate4sd3_1 -net $signal \
             -buffer_name hold_guard_ -net_name guarded_data_ \
             -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
         incr count
     }
 
-    # In the four-bank placement a minimum NAND3 drives A_REN and
-    # nearby logic across a 200 um span. Isolate that load while the
-    # incremental router is active. Buffered A_REN branches stay intact.
-    set repeaters 0
-    foreach lane {lane0 lane1} {
-        set pin [[$block findInst $lane.sram] findITerm A_REN]
-        set net [$pin getNet]
-        foreach term [$net getITerms] {
-            if {[[$term getMTerm] getIoType] ne "OUTPUT"} {continue}
-            set driver [$term getInst]
-            if {[[$driver getMaster] getName] ne "sg13cmos5l_nand3_1"} {continue}
-            lassign [$term getAvgXY] valid x y
-            lassign [$pin getAvgXY] placed u v
-            if {!$valid || !$placed} {error "Unplaced read enable on $lane"}
-            if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
-            set signal [get_nets -of_objects [get_pins "$lane.sram/A_REN"]]
-            set tx [ord::dbu_to_microns [expr {(3*$x+$u)/4}]]
-            set ty [ord::dbu_to_microns [expr {(3*$y+$v)/4}]]
-            puts "Buffering $lane.sram/A_REN driven by [$driver getName]"
-            insert_buffer -buffer_cell sg13cmos5l_buf_4 -net $signal \
-                -buffer_name read_enable_buf_ -net_name read_enable_net_ -location [list $tx $ty]
-            incr repeaters
-            break
-        }
-    }
     set f [open [file join $dir added.txt] w]
-    if {$count || $repeaters} {
-        # Only the new delays may move. Existing routes terminate at
+    set drivers [repair_sram_drivers $block]
+    if {$count || $drivers} {
+        # Only new drivers and delays may move. Existing routes terminate at
         # the original pin locations, even on unrelated data paths.
         set fixed {}
         set added 0
+        set isolated 0
         foreach inst [$block getInsts] {
             if {[string match hold_guard_* [$inst getName]]} {
                 puts $f [$inst getName]
                 incr added
-            } elseif {[string match read_enable_buf_* [$inst getName]]} {
-                incr repeaters -1
+            } elseif {[regexp {^(clkbuf_sram_|readbuf_eco_)} [$inst getName]]} {
+                incr isolated
             } elseif {[$inst getPlacementStatus] eq "PLACED"} {
                 lappend fixed $inst
                 $inst setPlacementStatus FIRM
             }
         }
-        if {$added != $count || $repeaters} {error "Missing local timing repair cells"}
+        if {$isolated != $drivers} {error "Missing SRAM drivers"}
+        if {$added != $count} {error "Missing local timing repair cells"}
         detailed_placement -incremental
         foreach inst $fixed {$inst setPlacementStatus PLACED}
     }

@@ -6,7 +6,9 @@ import re
 
 # Delay stages are numbered from each source, starting at one. Keep
 # both ends at x2 so the primary net and register-tree roots stay intact.
-BYPASS_STAGES = {"PIN": (5, 10), "core_gate": (5, 10),
+# The second always-on cut advances the host data feeding SRAM write
+# inputs by another 41 ps at fast PVT. Keep stage 10 on this branch.
+BYPASS_STAGES = {"PIN": (5,), "core_gate": (5, 10),
                  "lane0.packet_gate": (5,), "lane1.packet_gate": (5,)}
 
 
@@ -104,8 +106,9 @@ def plan(tree):
         outputs = [tree[t] for t in loads if not t.startswith("clkload")]
         if not outputs or not all(cell.startswith("dfrbpq_") for cell, _, _ in outputs):
             continue
-        limit = 6 if source.endswith(".packet_gate") else 5
-        if len(loads) <= limit:
+        # The four-bank layout was screened up to the CTS cluster size.
+        # Count dummy loads. Never apply this leaf rule to a gate or SRAM.
+        if len(loads) <= 7:
             small.add(name)
     small -= bypass
     return sorted(bypass), sorted(small)

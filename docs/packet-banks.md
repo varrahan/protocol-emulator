@@ -1,5 +1,8 @@
 # Four packet clock banks at 60 MHz
 
+The [split SRAM layout](sram-banks.md) supersedes this build. The figures
+below are the two-macro baseline for that comparison.
+
 The 8 × 4 design meets **60 MHz at all three configured IHP PVT
 corners**. Estimated power fell in all 51 comparisons with the
 [previous 809-buffer layout](clock-trim.md). At typical PVT the

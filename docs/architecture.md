@@ -1,8 +1,9 @@
 # Programming the protocol emulator
 
 Each channel can evaluate one 64-bit rule per clock. One program can drive SPI while
-the other listens to UART. Both can start on the same edge. The two 256 × 64
-single-port SRAMs provide 4 KiB total and have independent address paths.
+the other listens to UART. Both can start on the same edge. Each channel owns two 256 × 32
+single-port SRAM banks. The four banks provide 4 KiB total, with
+independent address paths between channels.
 
 This design borrows the separation between parsing, match-action control and
 output formatting from [programmable switches](https://p4.org/wp-content/uploads/sites/53/2024/10/P4-16-spec-v1.2.5.html).
@@ -30,7 +31,7 @@ packet buffer, parallel TCAM search or Tofino binary compatibility.
                                                  ↑              ↓
                                            current rule    next address
                                              ↑   │              │
-                               256 × 64 SRAM ┘   │              │
+                           2 × 256 × 32 SRAM ┘   │              │
                                     ↑────────────┼──────────────┘
                                     parallel actions on hit
                                       ↙          ↓          ↘
@@ -62,7 +63,7 @@ or external wiring.
 The [top level](../src/project.v) continuously clocks both synchronizer
 stages for all host and pin inputs. The integrated `core_gate` opens on
 reset (including deselection), a pending synchronized request, or either
-running flag. It supplies both channels, both SRAM ports, the pin history
+running flag. It supplies both channels, the four SRAM clock gates, the pin history
 bank and the seven host response and selection bits. All state stays
 powered. With both channels stopped and no request, even changes to pins
 or host payload bits leave this gate closed.
@@ -98,6 +99,25 @@ it as part of its ordinary action. Host commands 3, 4 and 6 request a
 pulse directly. Reading status or peeking at a byte does not request one.
 The loader clock serves the nibble count, last loaded address, loaded
 flag and staging word.
+
+### SRAM bank clocks
+
+Each [channel](../src/protocol_channel.v) addresses 256 rows. The
+loader writes all 64 bits of a row on one edge. START, a new instruction
+and a watchdog redirect also open both gates. On a predicate self-loop
+the two output registers retain the instruction with both clocks stopped.
+
+During a packet, address bits 10 through 3 select the row and bit 2
+selects the bank. Bytes 0 through 3 use the low half, bytes 4 through
+7 use the high half. The low two bits select a byte within the bank.
+The engine saves the selector with each read request, so the returning
+byte can cross a bank or row boundary without an extra cycle. Only the
+selected bank receives a clock pulse. Each macro has MEN tied high.
+Its integrated gate supplies the access strobe and WEN selects writes.
+
+The inactive half can hold data from an unrelated row. During packet
+execution the channel decodes a synthetic instruction made from the saved
+resume address. Before resuming normal decode it reads both halves again.
 
 ### Packet clocks
 
@@ -143,7 +163,7 @@ By default, [queue8](../src/protocol_channel.v) uses one latched IHP
 clock gate per FIFO. The gate opens for a push that writes the ring.
 All 64 backing bits receive the clock edge, and the three-bit write
 address selects the byte that changes. The front, pointers and count
-remain on the channel execution clock. See the [routed results](packet-banks.md).
+remain on the channel execution clock. See the [routed results](sram-banks.md).
 
 The optional `FIFO_BANKS` definition selects two or four banks for TX
 and RX on both channels. High address bits select the gate, and the

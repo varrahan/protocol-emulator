@@ -6,7 +6,7 @@ read_current_odb
 set block [ord::get_db_block]
 
 # Estimate span using physical pin positions, including the SRAM pin
-# offset. The centre of a 784 um wide macro is a poor distance estimate.
+# offset. The centre of a 417 um wide macro is a poor distance estimate.
 proc read_branch {pin} {
     lassign [$pin getAvgXY] valid x y
     if {!$valid} {error "Unplaced SRAM output"}
@@ -41,7 +41,7 @@ proc read_branch {pin} {
 set resize {}
 set isolate {}
 set reads {}
-foreach name {lane0.sram lane1.sram} {
+foreach name {lane0.sram_lo lane0.sram_hi lane1.sram_lo lane1.sram_hi} {
     set inst [$block findInst $name]
     if {$inst eq "NULL"} {error "Missing $name"}
     foreach pin [$inst getITerms] {
@@ -49,7 +49,7 @@ foreach name {lane0.sram lane1.sram} {
         if {[regexp {^A_DOUT\[([0-9]+)\]$} $pin_name -> bit]} {
             set point [read_branch $pin]
             if {[llength $point]} {
-                dict set reads "[lindex [split $name .] 0]_$bit" [list "$name/$pin_name" $point]
+                dict set reads "[string map {. _} $name]_$bit" [list "$name/$pin_name" $point]
             }
         }
         if {![regexp {^A_(DIN|BM|WEN|REN|ADDR)} $pin_name]} {continue}
@@ -63,11 +63,6 @@ foreach name {lane0.sram lane1.sram} {
                 sg13cmos5l_a21o_1 {dict set resize $key a21o_2}
                 sg13cmos5l_buf_2 {dict set resize $key buf_4}
                 sg13cmos5l_o21ai_1 {lappend isolate $key}
-                sg13cmos5l_a22oi_1 {
-                    if {$name eq "lane0.sram" && $pin_name eq {A_ADDR[0]}} {
-                        lappend isolate $key
-                    }
-                }
             }
         }
     }
@@ -163,15 +158,6 @@ foreach name [lsort -unique $isolate] {
     if {[llength $net] != 1} {error "Missing SRAM input net for $name"}
     lassign [$driver getLocation] x y
     puts "Buffering SRAM input driver $name"
-    if {[[$driver getMaster] getName] eq "sg13cmos5l_a22oi_1"} {
-        # The address driver has one size. The isolating buffer meets
-        # slow slew but also speeds up the path to the SRAM at fast PVT.
-        insert_buffer -buffer_cell sg13cmos5l_dlygate4sd3_1 -net $net \
-            -buffer_name hold_addr0 -net_name delayed_addr0 \
-            -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
-        set net [get_nets -of_objects [get_pins hold_addr0*/X]]
-        if {[llength $net] != 1} {error "Missing address delay output"}
-    }
     insert_buffer -buffer_cell sg13cmos5l_buf_2 -net $net \
         -buffer_name "maskbuf$name" -net_name "masknet$name" \
         -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]

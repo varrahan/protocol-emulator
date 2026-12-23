@@ -17,22 +17,17 @@ python test/functional_cells.py "$std/verilog/sg13cmos5l_stdcell.v" "$out/functi
 iverilog -g2012 -DSIM -DFUNCTIONAL -s power_tb -o "$out/measure.vvp" \
     test/sram_model/*.v "$std/verilog/sg13cmos5l_udp.v" "$out/functional_cells.v" \
     "$NETLIST" test/power_tb.v
-for setting in "stopped uart_tx 0 1024" "waiting uart_tx 0 1024" \
-               "uart uart_tx 1 5212" "spi spi_mode0 8 833" "pulses pulse_tx 8 4817" \
-               "delay delay 0 8192" "guard guard 0 4096" "single spi_mode0 8 833" \
-               "pin pin 0 4096" "capture capture 0 4096" "combined combined 0 4096" \
-               "ps2 ps2_rx 0 44000" "spi0 spi_mode0 8 833" \
-               "usb_data usb_data 0 4352" "ether_frame ether_frame 0 4272" \
-               "usb_rx usb_rx 0 4352" "ether_rx ether_rx 0 4272"; do
-    read -r task program count cycles <<< "$setting"
+while read -r task program count cycles <&3; do
     opts=("+$task")
     if [[ "$task" == spi || "$task" == single || "$task" == spi0 ]]; then opts+=(+loopback); fi
     rows=$(python test/power_program.py "$program" "$out/image.hex")
     (cd "$out" && vvp measure.vvp "+rows=$rows" "+count=$count" "+cycles=$cycles" "${opts[@]}") > "$out/$task.sim" || { cat "$out/$task.sim"; exit 1; }
+    python scripts/power_vcd.py "$ACTIVITY" "$cycles"
+    if [[ ${POWER_KEEP_VCD:-0} == 1 ]]; then cp "$ACTIVITY" "$out/$task.vcd"; fi
     for corner in "${corners[@]}"; do
         # IHP pairs fast -40 C logic with the -55 C memory view.
         export CELLS="$std/lib/sg13cmos5l_stdcell_$corner.lib"
-        export MEMORY="$lib/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x64_c2_bm_bist_${corner/m40C/m55C}.lib"
+        export MEMORY="$lib/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x32_c2_bm_bist_${corner/m40C/m55C}.lib"
         sdc=("$run"/*-openroad-stapostpnr/"nom_$corner"/resolved.sdc)
         export CONSTRAINTS="${sdc[0]}"
         rpt="$out/$task-$corner.rpt"
@@ -48,5 +43,5 @@ for setting in "stopped uart_tx 0 1024" "waiting uart_tx 0 1024" \
         printf '%s %s ' "$task" "$corner"
         grep '^Total' "$rpt"
     done
-done
+done 3< test/power_cases.txt
 python scripts/power_report.py "$out" "${corners[@]}"

@@ -1,6 +1,6 @@
 # IHP physical design for revision 3
 
-For the latest revision 4 layout, see [packet bank and clock trimming results](packet-banks.md).
+For the latest revision 4 layout, see [split SRAM results](sram-banks.md).
 
 The 8 × 4 tile outline is 1724.16 × 710.64 µm. This local WSL build
 targets `ttihp27a` on `ihp-sg13cmos5l` using LibreLane 3.1.0rc1.

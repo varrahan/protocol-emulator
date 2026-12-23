@@ -43,3 +43,12 @@ class ExtendPowerStripes(OdbpyStep):
         if self.config["EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER"]:
             cmd += ["--sram-array-every-other"]
         return cmd
+
+
+@Step.factory.register()
+class ExportPowerPins(OdbpyStep):
+    id = "Project.ExportPowerPins"
+    name = "Separate Internal PDN Rails from Tile Supply Ports"
+
+    def get_script_path(self):
+        return os.path.join(HERE, "odb_power_ports.py")

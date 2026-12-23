@@ -3,12 +3,12 @@
 Two programmable serial interfaces for the
 [Jane Street × Tiny Tapeout challenge](https://tinytapeout.com/competitions/jane-street-tt-protocol-emulator/).
 Each channel can run a match-action rule per clock or hold a transfer descriptor in its private
-256 × 64 SRAM. Each also has four byte registers, an ALU, eight-byte TX
+pair of 256 × 32 SRAM banks. Each also has four byte registers, an ALU, eight-byte TX
 and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an independent pulse-width counter. Load a new image to
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design and power](docs/packet-banks.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design](docs/sram-banks.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 4 packet engines
 
@@ -29,7 +29,7 @@ responder load `sni_reply` on lane 0 and `sni_match` on lane 1 and start
 both together. Use an external transceiver or PHY for board testing.
 These examples target digital interfaces and require board validation.
 See [packet programming and wiring](docs/packets.md) and
-[revision 4 verification](docs/packet-banks.md). The [packet power study](docs/packet-power.md)
+[revision 4 verification](docs/sram-banks.md). The [packet power study](docs/packet-power.md)
 explains the register activity that motivated the four write banks.
 
 ### Earlier instruction formats
@@ -41,7 +41,9 @@ with these descriptors need engine revision 3. The loader checks the hardware
 revision before clearing an existing program. Original ordinary rows and WATCH
 remain supported.
 
-The SRAM holds a waiting row with both read and memory enables low. Integrated
+Program loads and instruction fetches clock both SRAM banks on the
+selected channel. A packet byte clocks only the bank that contains it.
+Both banks hold a waiting row with their clocks stopped. Integrated
 clock gates keep the loader, FIFO storage and inactive control registers quiet.
 When both channels stop, a shared gate also pauses the SRAM clocks,
 pin history and reply registers. The host and pin synchronizers stay
@@ -51,8 +53,8 @@ resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
 share these gates. The four CRC configuration words retain independent
 write clocks. The physical flow screens hold removals against the planned
-clock changes, bypasses six balancing stages and checks the 110 ps guard
-on the final extraction. See the [60 MHz timing and power results](docs/packet-banks.md),
+clock changes, bypasses five balancing stages and checks the 110 ps guard
+on the final extraction. See the [60 MHz timing and power results](docs/sram-banks.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).
 
@@ -222,7 +224,8 @@ When updating the flow, compare the versions with the
 | `make hold-report` | [Trace hold repairs](docs/hold-repair.md) to the tightest path through each delay cell in `test/output/holds/hold_cells.csv` |
 | `make precheck` | Checks the existing GDS and writes `tt/precheck/reports/results.md` |
 | `make test-gl` | Repeats the tests with the existing IHP gate netlist and cell models |
-| `make power` | VCD-based estimates for 17 workloads and three corners in `test/output/power/power.csv` |
+| `make power` | Stock OpenSTA estimates from clean VCDs for 17 workloads at three corners in `test/output/power/power.csv` |
+| `make power-audit CONTROL=path/to/old/run` | [Paired SRAM power audit](docs/sram-power-audit.md) using both routed netlists and measured accesses |
 
 Rebuild after changing the design before running the last two commands.
 The build records the current Git HEAD. Use a clean committed revision for

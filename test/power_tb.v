@@ -105,6 +105,8 @@ module power_tb;
                 repeat (1000) @(negedge clk);
             end
         end else repeat (cycles) @(negedge clk);
+        // Let the last falling edge settle before dump-off injects X values.
+        #0.001;
         $dumpoff;
         if (data[5:4] !== active_lanes) $fatal(1,"Unexpected running flags");
         if (active_lanes == 2'b01 && enables[7:4] !== 0) $fatal(1,"Inactive lane driving");

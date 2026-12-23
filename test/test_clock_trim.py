@@ -32,10 +32,10 @@ def example():
 def test_selection_and_bypass():
     tree = example()
     cuts, small = plan(tree)
-    assert cuts == [f"delaybuf_{n}_{i}" for n in range(4) for i in ((4, 9) if n < 2 else (4,))]
+    assert cuts == [f"delaybuf_{n}_{i}" for n in range(4) for i in ((4, 9) if n == 1 else (4,))]
     assert set(small) == {
         f"delaybuf_{n}_{i}" for n in range(4) for i in range(1, 11 if n < 2 else 7)
-        if i not in (4, 9)
+        if i != 4 and (n != 1 or i != 9)
     } | {"clkbuf_context", "clkbuf_watchdog", "clkbuf_timing", "clkbuf_stream.report",
          "clkbuf_packet"}
     after = tree.copy()
@@ -58,9 +58,12 @@ def test_selection_and_bypass():
 
 def test_large_leaf_and_branched_delay():
     tree = example()
-    for i in range(5):
+    for i in range(6):
         tree[f"clkload{i}"] = ("inv_1", "clkbuf_context", None)
-    tree["clkload5"] = ("inv_1", "clkbuf_packet", None)
+    tree["clkload6"] = ("inv_1", "clkbuf_packet", None)
+    assert {"clkbuf_context", "clkbuf_packet"} <= set(plan(tree)[1])
+    tree["clkload7"] = ("inv_1", "clkbuf_context", None)
+    tree["clkload8"] = ("inv_1", "clkbuf_packet", None)
     small = plan(tree)[1]
     assert "clkbuf_context" not in small
     assert "clkbuf_packet" not in small
@@ -89,3 +92,22 @@ def test_parse_clock_nets():
     assert tree["clkbuf_2_leaf"][1] == "lane0.context_gate"
     assert tree["clkload0"][1] == "clkbuf_2_leaf"
     assert tree["lane0.sram"][1] == "clkbuf_root"
+
+
+def test_split_memory_ownership():
+    from scripts.check_clocks import check_sram_clocks
+    tree = example()
+    for lane in range(2):
+        for side in ("lo", "hi"):
+            name = f"lane{lane}.sram_{side}"
+            tree[name + "_gate"] = ("lgcp_1", "core_gate", None)
+            tree[name] = ("1P_256x32_c2_bm_bist", name + "_gate", None)
+    check_sram_clocks(tree)
+    for instance, change in (
+        ("lane0.sram_lo", tree["lane0.sram_hi"]),
+        ("lane0.sram_hi_gate", ("lgcp_1", "clkbuf_root", None)),
+        ("lane1.sram_lo", ("1P_256x64_c2_bm_bist", "lane1.sram_lo_gate", None)),
+        ("other", ("dfrbpq_1", "lane1.sram_hi_gate", "alias")),
+    ):
+        with pytest.raises(ValueError, match="SRAM clock"):
+            check_sram_clocks({**tree, instance: change})

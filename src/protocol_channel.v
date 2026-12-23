@@ -66,7 +66,7 @@ module protocol_channel (
             partial <= {partial[55:0], data};
     end
 
-    // The packet engine borrows the one SRAM port while the PC is parked.
+    // The packet engine borrows the SRAM banks while the PC is parked.
     // Suppress instruction decode for packet bytes (including unknown data).
     wire [63:0] ram;
     wire packet_busy, packet_done, packet_bad, packet_sleep;
@@ -211,18 +211,40 @@ module protocol_channel (
         assign byte_mask[bank*8+:8] = {8{!access_packet || packet_addr[2:0] == bank}};
     end endgenerate
 
-    // Disabled cycles use the zero-access MEN=REN=WEN=0 combination
-    // characterized by the IHP memory. DOUT holds its last fetched row.
+    // Fetch and program both halves together. Packet byte addresses
+    // select just one half. The packet engine saves the byte selector
+    // at issue and consumes that half of the response one cycle later.
+    // Disabled banks retain their last DOUT. During a packet the rule
+    // comes from resume_pc until the next full-width fetch.
     wire read_word = start || (running && fetch) || (access_packet && packet_rd);
-    // The first read at START primes row zero. The register holding the
-    // current address advances in lockstep with the synchronous SRAM.
-    RM_IHPSG13_1P_256x64_c2_bm_bist sram (
-        .A_CLK(clk), .A_ADDR(address), .A_DIN(mem_data), .A_DOUT(ram),
-        .A_MEN(read_word || mem_write), .A_WEN(mem_write),
-        .A_REN(read_word), .A_DLY(1'b1), .A_BM(byte_mask),
+    wire access_word = read_word || mem_write;
+    wire enable_lo = access_word && (!access_packet || !packet_addr[2]);
+    wire enable_hi = access_word && (!access_packet ||  packet_addr[2]);
+
+    wire clk_lo;
+    sg13cmos5l_lgcp_1 sram_lo_gate (
+        .CLK(clk), .GATE(enable_lo), .GCLK(clk_lo)
+    );
+    RM_IHPSG13_1P_256x32_c2_bm_bist sram_lo (
+        .A_CLK(clk_lo), .A_ADDR(address), .A_DIN(mem_data[31:0]), .A_DOUT(ram[31:0]),
+        .A_MEN(1'b1), .A_WEN(mem_write), .A_REN(!mem_write),
+        .A_DLY(1'b1), .A_BM(byte_mask[31:0]),
         .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0),
         .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0), .A_BIST_ADDR(8'b0),
-        .A_BIST_DIN(64'b0), .A_BIST_BM(64'b0)
+        .A_BIST_DIN(32'b0), .A_BIST_BM(32'b0)
+    );
+
+    wire clk_hi;
+    sg13cmos5l_lgcp_1 sram_hi_gate (
+        .CLK(clk), .GATE(enable_hi), .GCLK(clk_hi)
+    );
+    RM_IHPSG13_1P_256x32_c2_bm_bist sram_hi (
+        .A_CLK(clk_hi), .A_ADDR(address), .A_DIN(mem_data[63:32]), .A_DOUT(ram[63:32]),
+        .A_MEN(1'b1), .A_WEN(mem_write), .A_REN(!mem_write),
+        .A_DLY(1'b1), .A_BM(byte_mask[63:32]),
+        .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0),
+        .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0), .A_BIST_ADDR(8'b0),
+        .A_BIST_DIN(32'b0), .A_BIST_BM(32'b0)
     );
 
     reg [7:0] next_rx;

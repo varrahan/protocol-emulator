@@ -87,7 +87,7 @@ reset, cancellation, edge-driven operation and the three moved counters.
 
 `make check-layout` reconstructs each permitted clock bypass and downsize
 from the routed netlists. It checks one ×8 primary driver and the planned
-×1 and ×2 buffers against the physical layout. It requires 35 gates with
+×1 and ×2 buffers against the physical layout. It verifies a dedicated gate on each of the four SRAM banks and requires 39 gates with
 single-gate FIFO storage and traces each of the 256 FIFO backing bits,
 256 CRC configuration bits and 692 other packet registers to the
 intended clock source. It checks every enable for setup and hold, along
@@ -98,7 +98,7 @@ removed and added cell names and the destination list against the
 selection report. It requires disjoint downstream pins and at least
 110 ps in the individual and combined data screens. Direct register
 loads also need 10 ps of headroom. A separate preview uses the intended
-clock sizes and bypasses and requires 130 ps, including alternate
+clock sizes and bypasses and requires 140 ps, including alternate
 paths to the same register. For final signoff the checker reads
 the new extraction without screening overrides. It requires at least
 110 ps on every timed destination downstream of a removal, including
@@ -110,6 +110,16 @@ disarm a live count and cancel a pulse while preserving a completed capture
 on the other lane. The RTL pulse counters require exactly 1,024 watchdog
 edges for a 1,024-clock wait. The execution and context banks wake on
 the final edge. A pin-only abort consumes no watchdog pulses.
+
+### Split memory
+
+The third test in [field_checks.py](field_checks.py) observes the four
+physical SRAM clocks, addresses and write controls in RTL and gate
+simulation. It checks program loading, simultaneous starts, unaligned
+writes and reads across a word boundary, byte 2047 and stopped clocks.
+The [RTL testbench](tb.v) also drives the old 256 × 64 model as a
+reference for each lane. Every instruction fetch must match the full
+reference word. Each packet read must match its selected 32-bit half.
 
 ### Activity and power estimates
 
@@ -135,9 +145,32 @@ OpenSTA reads the nominal routed SPEF and the matching standard-cell and
 SRAM libraries at each corner. A profile with incomplete pin activity
 annotation fails. Check per-workload reports under `test/output/power`.
 Set `POWER_CORNERS=typ_1p20V_25C` for a quick typical-only comparison.
-The VCD is overwritten per workload. Clock load, logic, SRAM internal
+The [workload list](power_cases.txt) specifies the program, transfer count
+and exact cycle window. The final falling edge settles before dump-off.
+[Waveform preparation](../scripts/power_vcd.py) removes the dump-off
+timestamp and expands binary vectors to their declared widths. The VCD
+is overwritten per workload by default. Clock load, logic, SRAM internal
 power and modeled leakage are included. Pad loading, external pull-ups,
 board power and delay-induced glitch energy are outside the model.
+
+For an independent check of the SRAM clock contribution, run
+`POWER_KEEP_VCD=1 make power` and then
+`python scripts/sram_energy.py` in the same WSL environment. This
+retains a VCD per workload. The [audit](../scripts/sram_energy.py)
+samples MEN, WEN and REN just before actual SRAM clock edges and
+sums the IHP energy per operation. A second power analysis isolates the
+other components with a temporary copy of the SRAM library in which
+the A_CLK internal energy is zero. The original profiles and PDK stay
+intact. The results are in `test/output/power/sram-audit/energy.csv`.
+Run the audit with each layout's own netlist, SPEF and VCD files.
+
+For a comparison of the old 256 × 64 and split 256 × 32 memories, run
+`make power-audit CONTROL=path/to/previous/routed`. This [paired
+audit](../docs/sram-power-audit.md) checks activity at the actual SRAM
+clocks, restores read-output activity for power analysis and accounts for
+pin energy and extracted loads. It writes all 51 pairs to
+`test/output/sram-audit/full/comparison.csv`. The stock OpenSTA report alone
+can misprice the SRAM clock and omit switching on the read path.
 
 ### Simulation details
 

@@ -13,21 +13,21 @@ import re
 
 import klayout.db as db
 
-NAME = "RM_IHPSG13_1P_256x64_c2_bm_bist"
+NAME = "RM_IHPSG13_1P_256x32_c2_bm_bist"
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram"
 
 
 def generate():
     lef = (LIB / f"lef/{NAME}.lef").read_bytes()
-    if sha256(lef).hexdigest() != "246405148ef9df63af32d955f20491c4d087678d03cbfec3eb3ad6653fc8d4c3":
+    if sha256(lef).hexdigest() != "2f1e886f5c363d743da550c5d255b9f31dd62569dda1405a64e2c90b2278127f":
         raise ValueError("Unexpected IHP abstract. Check the new power geometry.")
     layout = db.Layout()
     layout.read(str(LIB / f"gds/{NAME}.gds"))
     metal = db.Region(layout.cell(NAME).begin_shapes_rec(layout.find_layer(50, 0)))
     before, layer, obs = lef.decode().partition("    LAYER Metal4 SPACING 0.21 ;")
     spans = re.findall(r"      RECT ([\d.]+) 39.085 ([\d.]+) 45.205 ;\n", obs)
-    if len(spans) != 64:
+    if len(spans) != 32:
         raise ValueError("Unexpected number of split power columns")
     for left, right in spans:
         # Side blockages already span the full height of the macro.

@@ -104,7 +104,7 @@ def probe(report, names):
         if name not in names:
             continue
         endpoint = re.search(r"Endpoint: (\S+)", block)[1]
-        if endpoint.endswith(".sram") or "clock gating-check" in block:
+        if endpoint.endswith((".sram", ".sram_lo", ".sram_hi")) or "clock gating-check" in block:
             continue
         delay = re.search(rf"^ +([-\d.]+) +[-\d.]+ [v^] {name}/X ", block, re.M)
         slack = re.search(r"([-\d.]+) +slack \((?:MET|VIOLATED)\)", block)
@@ -197,6 +197,10 @@ def select(out, corners, libs, memory, nl, spef, layout):
         return worst, {n for n, score in worst.items() if clears_guard(score, loads[n])}
 
     single, eligible = evaluate("single", candidates)
+    # A short path to a macro or its clock gate can be hidden behind a
+    # worse register path. Protect every such sink, regardless of path rank.
+    eligible = {n for n in eligible if not any(
+        ".sram_" in pin or pin.endswith("/GATE") for pin in sinks[n])}
     pool = one_per_destination({n: single[n] for n in eligible}, sinks)
     if not pool:
         raise ValueError("No independent hold candidates")
@@ -204,7 +208,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
     if not keep:
         raise ValueError("No hold candidates passed the combined screen")
     projected, _ = evaluate("trim", keep)
-    # Allow 20 ps for parasitic and slew differences when routing the
+    # Allow 30 ps for parasitic and slew differences when routing the
     # combined clock and data changes. Retain one removal per destination.
     keep = {n for n in keep if projected[n] >= PREVIEW_NS}
     if not keep:

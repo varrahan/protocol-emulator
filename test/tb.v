@@ -34,4 +34,49 @@ module tb ();
       .rst_n  (rst_n)     // not reset
   );
 
+`ifndef GL_TEST
+  sram_reference ref0 (
+      .clk(user_project.lane0.clk), .addr(user_project.lane0.address),
+      .read_word(user_project.lane0.read_word), .mem_write(user_project.lane0.mem_write),
+      .mem_data(user_project.lane0.mem_data), .packet(user_project.lane0.access_packet),
+      .offset(user_project.lane0.packet_addr[2:0]), .observed(user_project.lane0.ram)
+  );
+  sram_reference ref1 (
+      .clk(user_project.lane1.clk), .addr(user_project.lane1.address),
+      .read_word(user_project.lane1.read_word), .mem_write(user_project.lane1.mem_write),
+      .mem_data(user_project.lane1.mem_data), .packet(user_project.lane1.access_packet),
+      .offset(user_project.lane1.packet_addr[2:0]), .observed(user_project.lane1.ram)
+  );
+`endif
 endmodule
+
+`ifndef GL_TEST
+// Keep a 64-bit reference in the RTL testbench. It sees the unsplit
+// requests and derives its own byte mask, independent of the bank gates.
+module sram_reference (
+    input wire clk, read_word, mem_write, packet,
+    input wire [7:0] addr,
+    input wire [2:0] offset,
+    input wire [63:0] mem_data, observed
+);
+  wire [63:0] mask = packet ? (64'hff << {offset, 3'b000}) : ~64'b0;
+  wire [63:0] expected;
+  RM_IHPSG13_1P_256x64_c2_bm_bist reference (
+      .A_CLK(clk), .A_ADDR(addr), .A_DIN(mem_data), .A_DOUT(expected),
+      .A_MEN(read_word || mem_write), .A_WEN(mem_write), .A_REN(read_word),
+      .A_DLY(1'b1), .A_BM(mask), .A_BIST_CLK(1'b0), .A_BIST_EN(1'b0),
+      .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0),
+      .A_BIST_ADDR(8'b0), .A_BIST_DIN(64'b0), .A_BIST_BM(64'b0)
+  );
+  // The unselected half retains its previous value on a packet read.
+  reg [63:0] check_mask;
+  always @(posedge clk) begin
+      if (read_word && mem_write) $fatal(1, "%m simultaneous SRAM read and write");
+      check_mask <= !read_word ? 0 : !packet ? ~64'b0 :
+                    (offset[2] ? 64'hffffffff00000000 : 64'h00000000ffffffff);
+  end
+  always @(negedge clk)
+      if (check_mask != 0 && (observed & check_mask) !== (expected & check_mask))
+          $fatal(1, "%m split SRAM returned %h, expected %h under %h", observed, expected, check_mask);
+endmodule
+`endif

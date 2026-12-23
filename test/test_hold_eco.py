@@ -61,7 +61,8 @@ Endpoint: reg1 (rising edge-triggered flip-flop)
     0.340000   slack (MET)
 """
     assert probe(path, {"hold9"})["hold9"] == pytest.approx(0.095)
-    assert not probe(path.replace("reg1", "lane0.sram"), {"hold9"})
+    for macro in ("lane0.sram", "lane0.sram_lo", "lane1.sram_hi"):
+        assert not probe(path.replace("reg1", macro), {"hold9"})
     assert not probe(path.replace("flip-flop", "clock gating-check"), {"hold9"})
 
 
@@ -157,7 +158,7 @@ def test_audit_hold_reports(tmp_path):
     scores = tmp_path / "selection.csv"
     pins.write_text("cell,destination\nhold1,a/D\nhold2,b/D\n")
     scores.write_text("cell,single_ns,joint_ns,projected_ns,confirmed_ns,remove\n"
-                      "hold1,0.125,0.110,0.130,0.110,1\nhold2,0.120,0.117,0.146,0.117,1\n")
+                      "hold1,0.125,0.110,0.140,0.110,1\nhold2,0.120,0.117,0.146,0.117,1\n")
     removed = {"hold1", "hold2"}
     check_selection(tmp_path, removed)
     with pytest.raises(ValueError, match="disagree"):
@@ -167,7 +168,7 @@ def test_audit_hold_reports(tmp_path):
         check_selection(tmp_path, removed)
     pins.write_text("cell,destination\nhold1,a/D\nhold2,b/D\n")
     original = scores.read_text()
-    scores.write_text(original.replace("0.130", "0.129"))
+    scores.write_text(original.replace("0.140", "0.139"))
     with pytest.raises(ValueError, match="Trimmed-clock screen"):
         check_selection(tmp_path, removed)
     scores.write_text(original.replace("0.110,1", "0.109,1"))

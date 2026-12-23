@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compare the two IHP SRAMs and nearby logic in this project's OpenROAD DEFs.
+"""Compare the IHP SRAM banks and nearby logic in this project's OpenROAD DEFs.
 
 Run from the project root with a placed or routed DEF. The route lengths are
 centreline sums of the DEF segments, not the router's total with extensions.
@@ -29,7 +29,11 @@ def distance(a, b):
 
 
 def layout(path):
-    sram, = (ROOT / "src").glob("RM*.lef")
+    text = path.read_text().replace("\\", "")
+    # Accept both the split memory and archived full-width layouts.
+    master, = set(re.findall(r"^    - lane[01]\.sram(?:_lo|_hi)? (RM_\S+)", text, re.M))
+    sram = ROOT / "src" / (master + ".lef")
+    expected = 4 if "256x32" in master else 2
     lef = sram.read_text()
     sizes = {
         key: (float(w), float(h)) for key, w, h in re.findall(
@@ -42,7 +46,6 @@ def layout(path):
             rect, = re.findall(r"RECT\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", body)
             x, y, u, v = map(float, rect)
             ports[pin] = ((x + u) / 2, (y + v) / 2)
-    text = path.read_text().replace("\\", "")
     if "UNITS DISTANCE MICRONS 1000 ;" not in text:
         raise ValueError("Expected the IHP 1000 DBU per micron DEF")
     cells = text.split("\nCOMPONENTS ")[1].split("\nEND COMPONENTS")[0]
@@ -54,12 +57,12 @@ def layout(path):
         x, y = int(a) / 1000, int(b) / 1000
         coords[name] = (x + w / 2, y + h / 2)
         kinds[name] = cell.removeprefix("sg13cmos5l_")
-        if name.endswith(".sram"):
+        if name.endswith((".sram", ".sram_lo", ".sram_hi")):
             if orient != "FS":
                 raise ValueError("SRAM pin transform requires the project's FS orientation")
             pins.update({(name, k): (x + px, y + h - py) for k, (px, py) in ports.items()})
-    if len(coords) != int(cells.split(" ;")[0]) or len(pins) != 400:
-        raise ValueError("Expected a placed design with both 256 x 64 SRAMs")
+    if len(coords) != int(cells.split(" ;")[0]) or len(pins) != expected * len(ports) or not pins:
+        raise ValueError("Missing placed SRAM banks or bus pins")
     nets, routes, vias = {}, defaultdict(Counter), {}
     blocks = text.split("\nNETS ")[1].split("\nEND NETS")[0].split("\n    - ")
     for block in blocks[1:]:
@@ -88,7 +91,7 @@ def inspect(path, bus_list=None):
                 links[inst][pin in OUTPUTS] = name
             if pin in OUTPUTS and cell and not cell.startswith((*TRANSPARENT, "tie", "lgcp")):
                 sources.append((inst, name))
-    if len(direct) != 400:
+    if direct.keys() != pins.keys():
         raise ValueError("Missing SRAM bus connections")
 
     def measure(keys):
@@ -112,7 +115,7 @@ def inspect(path, bus_list=None):
                 continue
             seen.add(key)
             for inst, p in nets[key]:
-                if inst == "PIN" or inst.endswith(".sram") or kinds[inst].startswith("antenna"):
+                if inst == "PIN" or inst.endswith((".sram", ".sram_lo", ".sram_hi")) or kinds[inst].startswith("antenna"):
                     continue
                 if (p in OUTPUTS) == forward:
                     continue
@@ -152,7 +155,7 @@ def inspect(path, bus_list=None):
         if len(terms) != 2 or key in bus_nets:
             continue
         a, b = (i for i, p in terms)
-        if any(i not in kinds or kinds[i].startswith("antenna") or i.endswith(".sram") for i in (a, b)):
+        if any(i not in kinds or kinds[i].startswith("antenna") or i.endswith((".sram", ".sram_lo", ".sram_hi")) for i in (a, b)):
             continue
         if distance(coords[a], coords[b]) <= 50:
             nearby.add(key)
