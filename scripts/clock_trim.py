@@ -71,10 +71,15 @@ def plan(tree):
             if node in chains or len(stages) <= max(BYPASS_STAGES[node]):
                 raise ValueError(f"Unexpected balancing chain on {node}")
             chains[node] = stages[::-1]
-    if chains.keys() != BYPASS_STAGES.keys():
+    # With the interface gate, the core clock drives only child gates.
+    # Older layouts also have a directly clocked core register tree.
+    expected_chains = set(BYPASS_STAGES)
+    if "interface_gate" in tree:
+        expected_chains.remove("core_gate")
+    if chains.keys() != expected_chains:
         raise ValueError("Missing register clock chain")
-    bypass = {chains[root][stage-1] for root, stages in BYPASS_STAGES.items()
-              for stage in stages}
+    bypass = {chain[stage-1] for root, chain in chains.items()
+              for stage in BYPASS_STAGES[root]}
     small = {n for chain in chains.values() for n in chain[1:-1]}
 
     for name, (_, parent, _) in tree.items():

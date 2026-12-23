@@ -124,6 +124,54 @@ async def watchdog_activity(dut):
 
 
 @cocotb.test()
+async def interface_clock_activity(dut):
+    """Keep both synchronizers live and sample each changed pin vector once."""
+    b = Board(dut)
+    await b.reset()
+    top = dut.user_project
+    pulses = 0
+
+    async def monitor():
+        nonlocal pulses
+        while True:
+            await RisingEdge(top.interface_clk)
+            pulses += 1
+
+    task = cocotb.start_soon(monitor())
+    try:
+        await b.load(0, EXAMPLES["spi_mode0"]())
+        before = pulses
+        dut.uio_in.value = 0x5a
+        await b.cycles(8)
+        assert int(top.pin_sync.value) == 0x5a
+        assert int(top.pin_prev.value) == 0 and pulses == before
+        await b.command(1, 1)
+        assert int(top.pin_prev.value) == 0x5a and pulses == before + 1
+        await b.cycles(64)
+        assert pulses == before + 1
+        # Include consecutive changes, a single-cycle pulse and both lanes.
+        history = [0x5a] * 3
+        for value in (0x5b, 0x5a, 0xa5, 0x25, 0x25, 0x25, 0x25):
+            prior = pulses
+            dut.uio_in.value = value
+            await b.cycles()
+            assert pulses == prior + (history[-2] != history[-3])
+            history.append(value)
+            assert int(top.pin_sync.value) == history[-2]
+            assert int(top.pin_prev.value) == history[-3]
+        before = pulses
+        assert await b.command(7, 15) == 5
+        await b.command(1, 2)
+        await b.cycles(16)
+        assert pulses == before + 2
+        dut.rst_n.value = 0
+        await b.cycles(2)
+        assert pulses == before + 4 and int(top.pin_prev.value) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test()
 async def shared_clock_activity(dut):
     """Only a request or reset may pulse the core clock when both lanes stop."""
     b = Board(dut)

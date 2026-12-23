@@ -56,6 +56,24 @@ def clock_sources(text):
             {gate: source(clk) for gate, clk in gate_inputs.items()})
 
 
+def check_interface_clocks(flops, parents):
+    """The two input synchronizers must run even when both lanes sleep."""
+    sync = {f"{bus}[{i}]" for bus in ("host_meta", "host_sync", "pin_meta", "pin_sync")
+            for i in range(8)}
+    if {q for q, gate in flops.items() if not gate} != sync:
+        raise ValueError("Unexpected always-on synchronizer clocks")
+    if parents.get("core_gate") != "" or parents.get("interface_gate") != "core_gate":
+        raise ValueError("Unexpected interface clock parent")
+    if "core_gate" in flops.values():
+        raise ValueError("Register bypasses the interface gate")
+    # Output buffers can rename ACK, ERROR and the four reply bits.
+    history = {f"lane{lane}.capture.prev[{i}]" for lane in range(2) for i in range(4)}
+    interface = {q for q, gate in flops.items() if gate == "interface_gate"}
+    if len(interface) != 17 or not history | {"selected"} <= interface:
+        raise ValueError(f"Unexpected interface clock sinks: {sorted(interface)}")
+    print("Verified 32 always-on synchronizer flops and 17 gated interface flops")
+
+
 def check_packet_clocks(flops, parents):
     """Each field must have an independent 32-bit gate under its packet clock."""
     expected = {}
@@ -229,10 +247,11 @@ def check(run):
                 required.add(f"{queue}.store_gate")
             else:
                 required.update(f"{queue}.bank[{i}].store_gate" for i in range(banks))
-    required.add("core_gate")
+    required.update(("core_gate", "interface_gate"))
     if gates != required:
         raise SystemExit(f"Integrated clock gate mismatch {sorted(required ^ gates)}")
     flops, parents = clock_sources(text)
+    check_interface_clocks(flops, parents)
     check_sram_clocks(read_tree(text))
     check_bank_clocks(flops, banks)
     check_packet_clocks(flops, parents)

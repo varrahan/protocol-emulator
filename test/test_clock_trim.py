@@ -79,6 +79,31 @@ def test_missing_packet_chain():
         plan(tree)
 
 
+def test_gated_interface_tree():
+    from scripts.check_clocks import check_interface_clocks
+    tree = example()
+    tree["interface_gate"] = ("lgcp_1", "core_gate", None)
+    with pytest.raises(ValueError, match="register clock chain"):
+        plan(tree)
+    del tree["clkbuf_regs_1"]
+    for i in range(12):
+        del tree[f"delaybuf_1_{i}"]
+    assert plan(tree)[0] == ["delaybuf_0_4", "delaybuf_2_4", "delaybuf_3_4"]
+    parents = {"interface_gate": "core_gate", "core_gate": ""}
+    flops = {f"{p}_{s}[{i}]": "" for p in ("pin", "host")
+             for s in ("meta", "sync") for i in range(8)}
+    flops.update({f"lane{n}.capture.prev[{i}]": "interface_gate"
+                  for n in range(2) for i in range(4)})
+    flops.update({q: "interface_gate" for q in ("selected", *(f"net{i}" for i in range(8)))})
+    check_interface_clocks(flops, parents)
+    with pytest.raises(ValueError, match="parent"):
+        check_interface_clocks(flops, dict(parents, interface_gate=""))
+    for q, gate in (("pin_sync[0]", "interface_gate"), ("selected", "core_gate"),
+                    ("lane1.capture.prev[2]", "lane1.exec_gate")):
+        with pytest.raises(ValueError):
+            check_interface_clocks({**flops, q: gate}, parents)
+
+
 def test_parse_clock_nets():
     tree = read_tree(r"""
  sg13cmos5l_buf_8 clkbuf_root (.A(clk), .X(main));

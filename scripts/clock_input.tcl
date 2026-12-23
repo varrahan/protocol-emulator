@@ -84,7 +84,9 @@ foreach inst [$block getInsts] {
     if {[[$start getNet] getId] == [[$port getNet] getId]} {lappend inputs $pin}
 }
 if {[llength $inputs] != 1} {error "Expected one always-on clock delay chain"}
-trim_latency [lindex $inputs 0] 2
+# Shorten the continuously switching synchronizer branch before hold
+# repair, so paths from these flops are repaired with their new latency.
+trim_latency [lindex $inputs 0] 6
 
 # The IHP CTS buffers have an eight-load limit. Fail before routing if
 # spacing or cluster changes leave an overloaded clock branch.

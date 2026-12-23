@@ -68,17 +68,26 @@ module tt_um_varrahan_protocol_emulator (
     sg13cmos5l_lgcp_1 core_gate (
         .CLK(clk), .GATE(reset || request || (|running)), .GCLK(core_clk)
     );
-    always @(posedge core_clk)
+
+    // Between requests the only interface state that can change is pin
+    // history. Skip a sample only when the synchronized value is already
+    // stored. START still seeds history even after a long stopped interval.
+    wire interface_clk;
+    sg13cmos5l_lgcp_1 interface_gate (
+        .CLK(core_clk), .GATE(reset || request || (pin_sync != pin_prev)),
+        .GCLK(interface_clk)
+    );
+    always @(posedge interface_clk)
         pin_prev <= reset ? 8'd0 : pin_sync;
 
-    always @(posedge core_clk) begin
+    always @(posedge interface_clk) begin
         if (reset || clear)
             routes <= 0;
         else if (request && route_cmd && route_write && !route_reject)
             routes[selected] <= data == 13;
     end
 
-    always @(posedge core_clk) begin
+    always @(posedge interface_clk) begin
         if (reset) begin
             selected <= 0;
             ack <= 0;
