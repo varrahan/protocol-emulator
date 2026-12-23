@@ -260,7 +260,11 @@ module packet_engine (
     reg [7:0] shift_d;
     reg [10:0] size_d;
     reg [7:0] source_d;
-    reg [4:0] state_d;
+    // Keep the transition decode separate from the synchronous clear. An
+    // unread SRAM output can otherwise reconverge through both polarities
+    // of a decode term and leave a state bit unknown in gate simulation.
+    (* keep *) reg [4:0] state_d;
+    wire clear_state = reset || cancel;
     reg [3:0] status_d;
     reg sync_enable_d;
     reg [7:0] ticks_d;
@@ -357,7 +361,7 @@ module packet_engine (
         queued <= queued_d;
         read_pipe <= read_pipe_d;
         rx_write <= rx_write_d;
-        state <= state_d;
+        state <= clear_state ? IDLE : state_d;
         ticks <= ticks_d;
     end
 
@@ -411,8 +415,7 @@ module packet_engine (
         width_d = width;
         zero_time_d = zero_time;
 
-        if (reset || cancel) begin
-            state_d = IDLE;
+        if (clear_state) begin
             cooldown_d = 0;
             rx_write_d = 0;
             read_pipe_d = 0;

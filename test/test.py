@@ -87,12 +87,22 @@ class Board:
         raise AssertionError(f"timeout, host={self.host:02x}, pins={self.out:02x}, oe={self.oe:02x}")
 
 
-# Run first so a previous capture cannot mask unknown bits at power-up.
+# Run first, before a capture or SRAM fetch can mask unknown power-up bits.
 @cocotb.test()
 async def capture_width_after_reset(dut):
-    """Read both raw width registers before CLEAR, START or capture can rewrite them."""
+    """Check both idle packet engines and raw capture widths after a cold reset."""
     b = Board(dut)
     await b.reset()
+    chip = dut.user_project
+    if hasattr(chip, "lane0"):
+        for channel in (chip.lane0, chip.lane1):
+            assert int(channel.stream.state.value) == 0
+    else:
+        nets = {h._name: h for h in chip if ".stream.state[" in h._name}
+        for lane in range(2):
+            for bit in range(5):
+                name = f"lane{lane}.stream.state[{bit}]"
+                assert nets[name].value == 0, name
     for lane in range(2):
         await b.command(0, lane)
         for nibble in range(4):
