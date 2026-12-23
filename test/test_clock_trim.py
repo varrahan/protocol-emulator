@@ -88,6 +88,9 @@ def test_gated_interface_tree():
     del tree["clkbuf_regs_1"]
     for i in range(12):
         del tree[f"delaybuf_1_{i}"]
+    tree["delaybuf_0_12"] = ("buf_2", "delaybuf_0_11", None)
+    tree["delaybuf_0_13"] = ("buf_2", "delaybuf_0_12", None)
+    tree["clkbuf_regs_0"] = ("buf_2", "delaybuf_0_13", None)
     for index in range(4):
         parent = f"clkbuf_branch{index}"
         tree[parent] = ("buf_2", "core_gate", None)
@@ -96,10 +99,18 @@ def test_gated_interface_tree():
             tree[name] = ("buf_2", parent, None)
             parent = name
         tree[f"gate{index}"] = ("lgcp_1", parent, None)
+    tree["clkbuf_spine"] = ("buf_2", "delaybuf_shared1_5", None)
+    tree["delaybuf_s0"] = ("buf_2", "clkbuf_spine", None)
+    tree["delaybuf_s1"] = ("buf_2", "delaybuf_s0", None)
+    tree["delaybuf_s2"] = ("buf_2", "delaybuf_s1", None)
+    tree["lane1.timing_gate"] = ("lgcp_1", "delaybuf_s2", None)
     cuts, small = plan(tree)
-    assert set(cuts) == {"delaybuf_0_4", "delaybuf_0_9", "delaybuf_2_4", "delaybuf_3_4"} | {
-        f"delaybuf_shared{i}_2" for i in range(4)}
+    assert set(cuts) == {"delaybuf_0_4", "delaybuf_0_9", "delaybuf_0_12",
+                         "delaybuf_2_4", "delaybuf_3_4", "delaybuf_s1"} | {
+        f"delaybuf_shared{i}_{j}" for i in range(4) for j in (2, 4)}
     assert set(cuts).isdisjoint(small)
+    with pytest.raises(ValueError, match="timing spine"):
+        plan({**tree, "tap": ("lgcp_1", "delaybuf_s1", None)})
     with pytest.raises(ValueError, match="matched core"):
         plan({**tree, "tap": ("lgcp_1", "delaybuf_shared0_1", None)})
     parents = {"interface_gate": "core_gate", "core_gate": ""}

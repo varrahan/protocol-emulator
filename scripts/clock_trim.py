@@ -49,7 +49,7 @@ def shared_cuts(tree, children):
             continue
         source = parent
         seen = set()
-        while source.startswith("clkbuf_"):
+        while source.startswith(("clkbuf_", "delaybuf_")):
             if source in seen:
                 raise ValueError(f"Clock loop at {source}")
             seen.add(source)
@@ -62,12 +62,15 @@ def shared_cuts(tree, children):
             if not nxt.startswith("delaybuf_"):
                 break
             chain.append(nxt)
-        # Cut stage three only in the long, unbranched runs, well before
-        # the first gate tap. Keep both ends and every SRAM leaf intact.
+        # Match two cuts on each long core run. Advance the shorter
+        # SRAM/timing spine by one more stage to protect the slow read
+        # paths to the context and execution trees. Never cut a tap.
         if len(chain) >= 6:
-            cuts.add(chain[2])
-    if len(cuts) != 4:
-        raise ValueError("Expected four matched core clock branches")
+            cuts.update((chain[2], chain[4]))
+        elif len(chain) == 3 and any(n.endswith(".timing_gate") for n in children[chain[-1]]):
+            cuts.add(chain[1])
+    if len(cuts) != 9:
+        raise ValueError("Expected four matched core branches and one timing spine")
     return cuts
 
 
@@ -111,9 +114,9 @@ def plan(tree):
     if "interface_gate" in tree:
         # Match the earlier launch from the synchronizers to the earlier
         # capture on both lanes. Screen the combined change before pruning.
-        if len(chains["PIN"]) <= 10:
+        if len(chains["PIN"]) <= 13:
             raise ValueError("Short synchronizer balancing chain")
-        bypass.add(chains["PIN"][9])
+        bypass.update((chains["PIN"][9], chains["PIN"][12]))
         bypass.update(shared_cuts(tree, children))
     small = {n for chain in chains.values() for n in chain[1:-1]}
 

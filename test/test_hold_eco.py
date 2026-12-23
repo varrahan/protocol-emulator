@@ -5,9 +5,31 @@ import pytest
 from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_removed_pins,
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
-from scripts.hold_eco import check_setup_drivers
+from scripts.hold_eco import check_padding, check_setup_drivers
 from scripts.select_holds import setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
+
+
+def test_local_hold_padding():
+    short = "sg13cmos5l_dlygate4sd1_1"
+    long = "sg13cmos5l_dlygate4sd3_1"
+    guards = {"hold_guard_1": short, "hold_guard_2": long}
+    nets = """
+    - d ( reg D ) ( hold_guard_1 X ) + USE SIGNAL
+    - a ( hold_guard_2 X ) ( lane0.sram_lo A_DIN[1] ) + USE SIGNAL
+"""
+    a = dict(pin="reg/D", master=short, min_hold_ns=".075", trim_hold_ns=".124", trim_setup_ns="2.25")
+    b = dict(pin="lane0.sram_lo/A_DIN[1]", master=long, min_hold_ns=".074",
+             trim_hold_ns=".080", trim_setup_ns="2.65")
+    check_padding([a, b], nets, guards)
+    for change in (dict(trim_hold_ns=".125"), dict(trim_setup_ns="2.24"),
+                   dict(trim_hold_ns="nan"), dict(master=long)):
+        with pytest.raises(ValueError, match="Invalid projected"):
+            check_padding([{**a, **change}, b], nets, guards)
+    with pytest.raises(ValueError, match="Unexpected routed"):
+        check_padding([a, b], nets.replace("( reg D )", "( reg D ) ( other D )"), guards)
+    with pytest.raises(ValueError, match="Incomplete routed"):
+        check_padding([a, b], nets.replace("hold_guard_1", "missing"), guards)
 
 
 def test_sram_setup_selection():

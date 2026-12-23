@@ -12,7 +12,7 @@ if {[info exists ::env(HOLD_MASK)]} {
     report_worst_slack -min -digits 6
     # New short paths can bypass all existing repair cells. Record
     # register data pin margins for the final selection at each corner.
-    if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf}} {
+    if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf guard.sdf}} {
         foreach pin [get_pins *sram_*/A_*] {
             set name [get_full_name $pin]
             if {[regexp {/A_(DIN|BM|ADDR|REN|WEN)} $name]} {

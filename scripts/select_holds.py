@@ -176,11 +176,12 @@ def select(out, corners, libs, memory, nl, spef, layout):
 
     def evaluate(stage, names):
         sdf = out / f"{stage}.sdf"
+        trimmed = stage in ("trim", "guard")
         if stage != "single":
-            mask(sdf, names, bypass if stage == "trim" else ())
+            mask(sdf, names, bypass if trimmed else ())
 
         def measure(corner):
-            env = dict(os.environ, NETLIST=str(preview if stage == "trim" else nl),
+            env = dict(os.environ, NETLIST=str(preview if trimmed else nl),
                        PARASITICS=str(spef),
                        CONSTRAINTS=str(layout.with_name("resolved.sdc")),
                        CELLS=str(at_corner(libs, corner)), MEMORY=str(at_corner(memory, corner)))
@@ -202,7 +203,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
             scores = {n: float(t) for n, t in re.findall(r"^ARC (hold\d+)/X ([-.0-9e+]+)$", report, re.M)}
             if not names <= scores.keys() or not all(math.isfinite(scores[n]) for n in names):
                 raise ValueError(f"Missing pin slack in {path}")
-            if stage == "trim":
+            if trimmed:
                 # An endpoint may have another, shorter path which does
                 # not pass through the selected cell. Protect it as well.
                 margins = {pin: float(value) for pin, value in re.findall(
@@ -255,6 +256,11 @@ def select(out, corners, libs, memory, nl, spef, layout):
     final, confirmed = evaluate("confirm", keep)
     if confirmed != keep:
         raise ValueError("Hold selection did not pass its combined-delay check")
+    # The first trim screen also masks delays we decided to keep. Restore
+    # those arcs before choosing new delay cells on the projected tree.
+    guarded, _ = evaluate("guard", keep)
+    if any(guarded[n] < GUARD_NS for n in keep):
+        raise ValueError("Final trim preview missed the hold guard")
     with (out / "destinations.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(("cell", "destination"))

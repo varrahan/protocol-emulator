@@ -96,6 +96,41 @@ def check_setup_drivers(step, initial, final):
     print(f"Verified {len(changes)} SRAM setup driver substitutions")
 
 
+def check_padding(plan, nets, guards):
+    """Match each routed delay output to its planned register or SRAM pin."""
+    expected = {}
+    for row in plan:
+        pin = row["pin"]
+        hold, trimmed, setup = (float(row[k]) for k in
+                                ("min_hold_ns", "trim_hold_ns", "trim_setup_ns"))
+        long = hold < 0.075
+        master = "sg13cmos5l_dlygate4sd3_1" if long else "sg13cmos5l_dlygate4sd1_1"
+        if (pin in expected or row["master"] != master or
+                not all(map(math.isfinite, (hold, trimmed, setup))) or
+                (not long and trimmed >= 0.125) or setup < (2.65 if long else 2.25)):
+            raise ValueError(f"Invalid projected delay at {pin}")
+        expected[pin] = master
+
+    seen = set()
+    for net in nets.split("\n    - "):
+        header = net.split("+", 1)[0]
+        if "hold_guard_" not in header:
+            continue
+        pins = re.findall(r"\( (\S+) (\S+) \)", header)
+        for name, term in pins:
+            if name not in guards or term != "X":
+                continue
+            sinks = [f"{inst}/{port}" for inst, port in pins
+                     if inst != name and not inst.startswith("ANTENNA_")]
+            if (name in seen or len(sinks) != 1 or
+                    expected.pop(sinks[0], None) != guards[name]):
+                raise ValueError(f"Unexpected routed delay at {name}")
+            seen.add(name)
+    if expected or seen != guards.keys():
+        raise ValueError("Incomplete routed delay coverage")
+    print(f"Verified {len(seen)} delay cells and their destination pins")
+
+
 def check_eco(run):
     first, = run.glob("*-openroad-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
@@ -104,15 +139,19 @@ def check_eco(run):
         raise ValueError("Primary clock routing changed during the ECO")
     nl, = run.glob("*-openroad-detailedrouting/*.nl.v")
     result, = run.glob("final/nl/*.nl.v")
-    pattern = re.compile(r"\bsg13cmos5l_dlygate4sd3_1\s+(hold\w+)\s+\(")
-    before = set(pattern.findall(nl.read_text()))
-    after = set(pattern.findall(result.read_text()))
+    pattern = re.compile(r"\b(sg13cmos5l_dlygate4sd[13]_1)\s+(hold\w+)\s+\(")
+    before = {name for _, name in pattern.findall(nl.read_text())}
+    cells = {name: master for master, name in pattern.findall(result.read_text())}
+    after = set(cells)
     step, = run.glob("*-project-prunehold")
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
     check_setup_drivers(step, nl.read_text(), result.read_text())
     if (not after or before - after != selected(run) or after - before != set(added)
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")
+    nets = final.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+    with (step / "padding.csv").open() as f:
+        check_padding(csv.DictReader(f), nets, {name: cells[name] for name in added})
     check_selection(step, before - after)
     print(f"Primary clock preserved across {len(ref[2])} route records. "
           f"Pruned {len(before-after)} of {len(before)} holds, added {len(added)}, {len(after)} remain.")

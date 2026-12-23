@@ -171,9 +171,10 @@ proc repair_sram_drivers {block} {
 # branches. Protect inputs close to the limit in either delay model.
 proc protect_inputs {block} {
     set dir $::env(STEP_DIR)
-    set reports [glob -directory $dir confirm-*.rpt trim-*.rpt]
+    set reports [glob -directory $dir confirm-*.rpt guard-*.rpt]
     if {[llength $reports] != 6} {error "Expected three original and three trimmed hold reports"}
     foreach report $reports {
+        set trimmed [string match guard-* [file tail $report]]
         set f [open $report r]
         while {[gets $f line] >= 0} {
             if {![regexp {^(D_MARGIN|RAM_MARGIN) (\S+) (\S+) (\S+)$} $line -> type pin hold setup]} {continue}
@@ -181,6 +182,14 @@ proc protect_inputs {block} {
                 set checks($pin) 0
                 set min_hold($pin) Inf
                 set min_setup($pin) Inf
+                set trim_hold($pin) Inf
+                set trim_setup($pin) Inf
+                set previews($pin) 0
+            }
+            if {$trimmed} {
+                incr previews($pin)
+                set trim_hold($pin) [expr {min($trim_hold($pin), $hold)}]
+                set trim_setup($pin) [expr {min($trim_setup($pin), $setup)}]
             }
             incr checks($pin)
             set min_hold($pin) [expr {min($min_hold($pin), $hold)}]
@@ -192,6 +201,8 @@ proc protect_inputs {block} {
         error "Missing split SRAM timing reports"
     }
     set count 0
+    set pads [open [file join $dir padding.csv] w]
+    puts $pads "pin,master,min_hold_ns,trim_hold_ns,trim_setup_ns"
     foreach pin [lsort [array names checks]] {
         lassign [split $pin /] name term
         set reg [$block findInst $name]
@@ -199,8 +210,20 @@ proc protect_inputs {block} {
         set master [[$reg getMaster] getName]
         set memory [string match RM_IHPSG13_1P_256x32_* $master]
         if {!$memory && ![string match sg13cmos5l_dfrbpq_* $master]} {continue}
-        if {$checks($pin) != 6} {error "Incomplete corner coverage on $pin"}
-        if {$min_hold($pin) >= 0.075} {continue}
+        if {$checks($pin) != 6 || $previews($pin) != 3} {error "Incomplete corner coverage on $pin"}
+        # Keep the long delay for near-zero margins in either clock model.
+        # For the extra hold reserve, use the smaller cell only when the
+        # final clock preview still needs it. Budget its slow-corner cost.
+        if {$min_hold($pin) < 0.075} {
+            set delay sg13cmos5l_dlygate4sd3_1
+            set required 2.65
+        } elseif {$trim_hold($pin) < 0.125} {
+            set delay sg13cmos5l_dlygate4sd1_1
+            set required 2.25
+        } else {
+            continue
+        }
+        if {$trim_setup($pin) < $required} {error "Insufficient projected setup for $delay at $pin"}
         set input [$reg findITerm $term]
         set net [$input getNet]
         if {$min_setup($pin) < 1.0 || [llength [$net getITerms]] != 2 ||
@@ -218,13 +241,15 @@ proc protect_inputs {block} {
         } else {
             lassign [$reg getLocation] x y
         }
-        puts "Padding $pin, projected hold $min_hold($pin) ns, setup $min_setup($pin) ns"
-        insert_buffer -buffer_cell sg13cmos5l_dlygate4sd3_1 -net $signal \
+        puts "Padding $pin with $delay, projected hold $trim_hold($pin) ns, setup $trim_setup($pin) ns"
+        puts $pads "$pin,$delay,$min_hold($pin),$trim_hold($pin),$trim_setup($pin)"
+        insert_buffer -buffer_cell $delay -net $signal \
             -buffer_name hold_guard_ -net_name guarded_data_ \
             -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
         incr count
     }
 
+    close $pads
     set f [open [file join $dir added.txt] w]
     set drivers [repair_sram_drivers $block]
     set resized [size_read_paths $block]
