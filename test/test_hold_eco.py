@@ -32,8 +32,9 @@ def test_sram_setup_selection():
 
 
 def test_sram_setup_audit(tmp_path):
-    initial = "sg13cmos5l_buf_1 wire1 ();\nsg13cmos5l_inv_1 invert ();"
-    final = initial.replace("buf_1", "buf_4")
+    initial = ("sg13cmos5l_buf_1 wire1 ();\nsg13cmos5l_inv_1 \\lane1.invert ();\n"
+               "sg13cmos5l_buf_2 \\clkbuf_1_lane0.exec_clk ();")
+    final = initial.replace("buf_1 wire1", "buf_4 wire1").replace("buf_2 ", "buf_1 ")
     (tmp_path / "setup.txt").write_text("wire1 buf 4\n")
     check_setup_drivers(tmp_path, initial, final)
     with pytest.raises(ValueError, match="Unexpected signal"):

@@ -74,8 +74,10 @@ def check_setup_drivers(step, initial, final):
     pattern = re.compile(r"\bsg13cmos5l_((?:buf|inv)_\d+)\s+(\S+)\s+\(")
 
     def drivers(text):
-        return {n: cell for cell, n in pattern.findall(text)
-                if not n.startswith(("clkbuf_", "delaybuf_", "clkload"))}
+        # CTS names containing a hierarchy separator are escaped in Verilog.
+        # check_clock_buffers verifies the whole clock tree independently.
+        return {n.lstrip("\\"): cell for cell, n in pattern.findall(text)
+                if not n.lstrip("\\").startswith(("clkbuf_", "delaybuf_", "clkload"))}
 
     expected = drivers(initial)
     changes = (step / "setup.txt").read_text().splitlines()
