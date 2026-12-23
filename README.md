@@ -8,15 +8,16 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing and power](docs/revision5-clocks.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing and power](docs/revision5-setup.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. The [clock tree comparison](docs/revision5-clocks.md) includes
-both Revision 5 layouts and the stable [Revision 4 baseline](docs/sram-banks.md).
+unchanged. See the [latest setup and power comparison](docs/revision5-setup.md),
+the [earlier clock tree results](docs/revision5-clocks.md) and the stable
+[Revision 4 baseline](docs/sram-banks.md).
 
 ```text
 uio[0] → UART RX → RX FIFO 0 → TX FIFO 1 → SPI TX → uio[4] SCK
@@ -98,10 +99,11 @@ Clock tree synthesis starts with ×2 buffers and a primary driver
 resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
 share these gates. The four CRC configuration words retain independent
-write clocks. The physical flow screens hold removals against the planned
-clock changes, bypasses three balancing stages after routing and checks
+write clocks. The physical flow uses extracted setup paths to size selected
+SRAM read drivers. It screens hold removals with the planned data and
+clock changes, bypasses eight balancing stages after routing and checks
 the 110 ps guard on the affected endpoints using the final extraction.
-See the [60 MHz timing and power results](docs/revision5-clocks.md),
+See the [60 MHz timing and power results](docs/revision5-setup.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).
 

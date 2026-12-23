@@ -91,18 +91,24 @@ reset, cancellation, edge-driven operation and the three moved counters.
 
 `make check-layout` reconstructs each permitted clock bypass and downsize
 from the routed netlists. It checks one ×8 primary driver and the planned
-×1 and ×2 buffers against the physical layout. It verifies a dedicated gate on each of the four SRAM banks and requires 39 gates with
-single-gate FIFO storage and traces each of the 256 FIFO backing bits,
+×1 and ×2 buffers against the physical layout. It verifies a dedicated gate
+on each of the four SRAM banks and requires 40 gates with single-gate FIFO
+storage. It traces all 256 FIFO backing bits,
 256 CRC configuration bits and 692 other packet registers to the
 intended clock source. It checks every enable for setup and hold, along
 with minimum clock pulse width and period.
+
+The [setup tests](test_hold_eco.py) check the extracted load and slack
+thresholds and the final driver substitutions. The [clock tree tests](test_clock_trim.py)
+also reject a tap that breaks one of the matched balancing chains.
+See the [routed comparison](../docs/revision5-setup.md).
 
 For hold pruning the checker compares the primary clock route, the
 removed and added cell names and the destination list against the
 selection report. It requires disjoint downstream pins and at least
 110 ps in the individual and combined data screens. Direct register
 loads also need 10 ps of headroom. A separate preview uses the intended
-clock sizes and bypasses and requires 140 ps, including alternate
+SRAM data driver sizes, clock sizes and bypasses. It requires 140 ps, including alternate
 paths to the same register. For final signoff the checker reads
 the new extraction without screening overrides. It requires at least
 110 ps on every timed destination downstream of a removal, including
