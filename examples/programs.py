@@ -124,6 +124,17 @@ def spi_controller(mode=0, half=6, read_reply=False, sample_delay=0):
     return p
 
 
+def bridge_spi_tx():
+    """Write one byte per CS assertion without accumulating unused MISO bytes."""
+    p = Program()
+    p.emit(pins="1z00")
+    p.label("ready")
+    p.emit("tx", op="pull")
+    p.transfer(6, 6, clock=0, tx=1, select=3)
+    p.emit("after", 6, pins="1---", hit="ready")
+    return p
+
+
 def _spi_target():
     """Collect a command while watching deselect and a 1 ms frame deadline."""
     p = Program()
@@ -240,6 +251,8 @@ EXAMPLES = {
     "pulse_tx": pulse_tx,
     "uart_tx": uart_tx,
     "uart_rx": uart_rx,
+    "bridge_uart_rx": partial(uart_rx, baud=2_000_000),
+    "bridge_spi_tx": bridge_spi_tx,
     "ps2_rx": ps2_rx,
     **{f"spi_mode{mode}": partial(spi_controller, mode) for mode in range(4)},
     "spi_query": partial(spi_controller, half=10, read_reply=True, sample_delay=2),

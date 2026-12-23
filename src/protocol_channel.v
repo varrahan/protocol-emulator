@@ -11,6 +11,11 @@ module protocol_channel (
     input  wire [2:0] cmd,
     input  wire [3:0] data,
     input  wire       request, start_pair, peer,
+    input  wire       rx_routed, tx_routed, route_pop, route_push,
+    input  wire [7:0] route_data,
+    output wire [7:0] rx_mail,
+    output wire       rx_valid, tx_full,
+    output reg        half_tx,
     output wire       ready,
     output reg        running, reject, mark,
     output reg  [3:0] reply
@@ -124,13 +129,16 @@ module protocol_channel (
     wire capture_ready = captured && !measuring_armed;
 
     // Eight-entry queues decouple wire timing from host access.
-    wire [7:0] tx_mail, rx_mail;
+    wire [7:0] tx_mail;
     wire [3:0] tx_used, rx_used;
-    wire tx_full, tx_valid, rx_full, rx_valid;
-    reg half_tx;
+    wire tx_valid, rx_full;
     reg [3:0] tx_low;
-    wire pop = request && cmd == 6 && rx_valid;
-    wire [3:0] status = {fault, done, !tx_full, rx_valid};
+    // Only the host sees masked availability. Programs and packet engines
+    // still consume TX and produce RX normally, including a full RX refill.
+    wire host_tx_ready = !tx_routed && !tx_full;
+    wire host_rx_valid = !rx_routed && rx_valid;
+    wire pop = route_pop || (request && cmd == 6 && host_rx_valid);
+    wire [3:0] status = {fault, done, host_tx_ready, host_rx_valid};
     always @* begin
         reply = status;
         reject = 0;
@@ -152,10 +160,13 @@ module protocol_channel (
                    default: reject = 1;
                endcase
             2: reject = running || full;
-            3: reject = tx_full;
-            4: reject = tx_full || !half_tx;
-            5: begin reply = rx_mail[3:0]; reject = !rx_valid; end
-            6: begin reply = rx_mail[7:4]; reject = !rx_valid; end
+            3: reject = !host_tx_ready;
+            4: reject = !host_tx_ready || !half_tx;
+            5, 6: begin
+                reject = !host_rx_valid;
+                if (host_rx_valid)
+                    reply = cmd == 5 ? rx_mail[3:0] : rx_mail[7:4];
+            end
             7: case (data)
                    0: reply = status;
                    1: reply = pc[3:0];
@@ -172,7 +183,7 @@ module protocol_channel (
                    12: reply = tx_used;
                    13: reply = rx_used;
                    14: reply = {equal, armed, cause};
-                   15: reply = 4'd4;  // protocol engine revision
+                   15: reply = 4'd5;  // protocol engine revision
                    default: reject = 1;
                endcase
         endcase
@@ -305,10 +316,10 @@ module protocol_channel (
     wire exec_clk, timing_clk;
     wire transfer_action = !busy || finished || clock_update || shift_tx || sample_bit;
     // FIFO heads, pointers, counts and TX staging share this branch.
-    // Program PULL/PUSH already wake it. Host writes and pops also need a
-    // pulse, including while stopped. A status or peek does not consume data.
+    // A link transfer must clock both endpoints, even during a stalled
+    // predicate or descriptor. Host access can also wake a stopped lane.
     wire host_fifo = request && (cmd == 3 || cmd == 4 || cmd == 6);
-    wire exec_enable = initialize || host_fifo || (running && (preempt ||
+    wire exec_enable = initialize || host_fifo || route_pop || route_push || (running && (preempt ||
         (packet ? (!packet_busy || packet_done || packet_take || packet_give) :
          transfer ? transfer_action : (matched || miss != pc))));
     sg13cmos5l_lgcp_1 exec_gate (
@@ -393,12 +404,12 @@ module protocol_channel (
         end
     end
 
-    wire enqueue = request && cmd == 4 && !tx_full && half_tx;
+    wire enqueue = request && cmd == 4 && host_tx_ready && half_tx;
     always @(posedge exec_clk) begin
         if (reset || clear) begin
             tx_low <= 0;
             half_tx <= 0;
-        end else if (request && cmd == 3 && !tx_full) begin
+        end else if (request && cmd == 3 && host_tx_ready) begin
             tx_low <= data;
             half_tx <= 1;
         end else if (enqueue)
@@ -406,7 +417,8 @@ module protocol_channel (
     end
 
     queue8 txq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
-        .push(enqueue), .pop((commit && aux == PULL) || (access_packet && packet_take)), .din({data, tx_low}),
+        .push(enqueue || route_push), .pop((commit && aux == PULL) || (access_packet && packet_take)),
+        .din(route_push ? route_data : {data, tx_low}),
         .front(tx_mail), .full(tx_full), .valid(tx_valid), .count(tx_used));
     queue8 rxq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
         .push((commit && aux == PUSH) || (access_packet && packet_give)),

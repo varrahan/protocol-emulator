@@ -6,7 +6,7 @@ export LIBRELANE_VERSION := 3.1.0rc1
 TT := .venv/bin/python tt/tt_tool.py --pdk $(PDK)
 EDA := bash scripts/eda.sh
 
-.PHONY: check setup setup-asic config lint test test-tools test-fifo harden check-layout precheck test-gl verify power power-audit hold-report test-packet-gates
+.PHONY: check setup setup-asic config lint test test-tools test-fifo test-bridge harden check-layout precheck test-gl verify power power-audit hold-report test-packet-gates
 
 check: config lint test-tools test-fifo test
 
@@ -33,6 +33,11 @@ test-fifo:
 test:
 	$(MAKE) -C test -B
 	python -m cocotb_tools.check_results test/results.xml
+
+test-bridge:
+	mkdir -p test/output
+	BRIDGE_SWEEP=1 $(MAKE) -C test -B COCOTB_TEST_MODULES=route_checks COCOTB_RESULTS_FILE=output/bridge.xml
+	python -m cocotb_tools.check_results test/output/bridge.xml
 
 harden: config
 	python scripts/sram_lef.py --check

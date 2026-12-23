@@ -10,7 +10,7 @@ output formatting from [programmable switches](https://p4.org/wp-content/uploads
 Here a rule handles one instant in a serial exchange. The shifter collects bits,
 a rule can classify the byte and dispatch through a table, and later rules emit
 the reply. The instruction set is specific to this chip. There is no P4 compiler,
-packet buffer, parallel TCAM search or Tofino binary compatibility.
+dedicated packet SRAM, parallel TCAM search or Tofino binary compatibility.
 
 ## Execution
 
@@ -23,6 +23,8 @@ packet buffer, parallel TCAM search or Tofino binary compatibility.
      uio[3:0] P3..0                                  uio[7:4] P3..0
         mark ───────────────────────────────────────────► peer
         peer ◄─────────────────────────────────────────── mark
+     RX FIFO ───────────── optional route 0 ────────────► TX FIFO
+     TX FIFO ◄──────────── optional route 1 ───────────── RX FIFO
 
      Per channel
      pins → two input stages → history ──┬→ abort mask ──────────┐
@@ -55,8 +57,8 @@ external level stable before edge N can affect an output
 at edge N+2 if the matching rule is active. Allow for phase uncertainty and any
 extra rules in a polling loop. Edges are not queued. Pulses shorter than the
 sampling interval can be missed. A peer sees a change of marker on the next
-clock. Pin groups are fixed, and communication between channels is by markers
-or external wiring.
+clock. Pin groups are fixed. The channels can exchange events via markers
+and bytes via the optional FIFO routes. Pin-level loopback uses external wiring.
 
 ### Shared clock gate
 
@@ -96,7 +98,8 @@ no additional instruction or clock cycle. Each lane also has a packet clock.
 The execution clock also serves the FIFO heads,
 pointers, counts and TX staging register. A program pull or push enables
 it as part of its ordinary action. Host commands 3, 4 and 6 request a
-pulse directly. Reading status or peeking at a byte does not request one.
+pulse directly. A routed byte wakes both execution clocks even when a
+program is waiting. Reading status or peeking at a byte does not request one.
 The loader clock serves the nibble count, last loaded address, loaded
 flag and staging word.
 
@@ -211,7 +214,7 @@ sampling it. The [driver](../tools/host.py) uses a 1 µs guard time at 60 MHz.
 
 A rejected command is acknowledged and has no host side effects. Commands
 return the pre-command status snapshot unless an alternate reply is listed.
-Status bits from 3 to 0 are fault, clean halt, room in TX and data in RX.
+Status bits from 3 to 0 are fault, clean halt, host TX ready and host RX valid.
 Reset also selects channel 0 and clears the handshake.
 
 | Command | Data | Operation |
@@ -226,6 +229,9 @@ Reset also selects channel 0 and clears the handshake.
 | 1 | 9 | Latest packet receive status or transmit collision |
 | 1 | 10..11 | Committed packet length bits 3..0 and 7..4 |
 | 1 | 12 | Packet engine busy in bit 3 and length bits 10..8 |
+| 1 | 13 | Enable selected RX to peer TX, return the previous route mask |
+| 1 | 14 | Disable selected RX to peer TX, return the previous route mask |
+| 1 | 15 | Read both route bits, even while running |
 | 2 | 0..15 | Append a program nibble, most significant first. Every 16th nibble writes one row |
 | 3 | 0..15 | Stage the low nibble of a TX byte |
 | 4 | 0..15 | Commit the TX byte with this high nibble |
@@ -252,13 +258,50 @@ channel can see different instants.
 | --- | --- |
 | 12, 13 | TX and RX occupancy respectively, each 0..8 |
 | 14 | Bit 3 equality, bit 2 guard armed, bits 1..0 last guard cause (0 none, 1 pin abort, 2 timeout) |
-| 15 | Engine revision, currently 4 |
+| 15 | Engine revision, currently 5 |
 
 Use `revision()`, `queue_levels(channel)` and `event_status(channel)`
 on the host. Existing images assembled for revision 1 retain their ordinary
 operation encodings. Software that used TX backpressure to detect consumption
 of a single byte should now poll the TX count. Allow room for all unread RX
 bytes and use the space predicate when the external protocol permits waiting.
+
+## Revision 5 FIFO routing
+
+Bit 0 connects RX0 to TX1. Bit 1 connects RX1 to TX0. Bits 3 and 2
+read zero. The directions can run concurrently. The existing byte queues,
+instruction encoding and marker signals retain their roles.
+
+1. Load both channels. Reset, deselection and CLEAR on either channel
+   disable both routes. CLEAR flushes only the selected channel's queues.
+2. With both channels stopped, call `set_fifo_route(source)` for each
+   direction. Use `set_fifo_route(source, False)` to disconnect and
+   `fifo_routes()` to read the mask. A route change while either channel
+   runs is rejected. Enabling also rejects a staged low TX nibble at the
+   destination. Complete the host byte or clear that channel first.
+3. Start both. On each clock with both running, a nonempty source and
+   room at the destination, the old RX head moves to the TX tail. The pop
+   and push are atomic. Committed bytes already in either queue stay in
+   order. A full TX stalls that direction until the clock after a pull.
+   RX can refill on a simultaneous pop, including at full occupancy.
+
+While configured, a route owns its source RX and destination TX even when
+paused. Commands 5 and 6 on that RX and 3 and 4 on that TX are rejected.
+The corresponding host status bits read zero. Debug queue levels report
+physical occupancy. Unrouted endpoints remain available to the host.
+Program predicates and packet operations always see the real queues.
+
+STOP on either side suppresses movement on its command edge and preserves
+queued bytes and configuration. HALT or a fault can coincide with one
+last transfer of a previously queued byte. Movement pauses on subsequent
+clocks until both channels run again. To recover queued bytes at the
+host, stop both channels and disable the route before reading RX.
+
+Backpressure pauses the link. An external transmitter can keep sending.
+A push into a full RX without a concurrent pop still faults. Use `space`
+or a packet drain when waiting is possible. Programs that both wait for
+the peer to consume data can stall. Use WATCH deadlines or host STOP for
+recovery. Neither direction depends combinationally on the peer's actions.
 
 ## Rule format
 
@@ -305,7 +348,7 @@ a 6-clock delay gives 100 ns. Use a counter or repeated waits for longer delays.
 | --- | --- |
 | 0 nop | No additional operation |
 | 1 pull | Take the oldest TX FIFO byte into TX |
-| 2 push | Publish RX to the host and clear RX |
+| 2 push | Append RX to the RX FIFO and clear RX |
 | 3 load | Set TX to the immediate |
 | 4 copy | Set TX to RX |
 | 5 set_count | Load the loop counter with the immediate |

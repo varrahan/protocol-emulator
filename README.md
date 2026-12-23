@@ -10,6 +10,49 @@ change timing, pin roles or message handling. The chip starts empty after reset.
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
 [Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design](docs/sram-banks.md) · [SRAM power audit](docs/sram-power-audit.md)
 
+## Revision 5 UART-to-SPI bridge
+
+Revision 5 adds two independent FIFO routes. A channel can forward each
+received byte to the other channel's transmit queue without a host transaction
+or a GPIO connection. Both routes default to off. The instruction format is
+unchanged. The linked physical design and power results cover Revision 4.
+
+```text
+uio[0] → UART RX → RX FIFO 0 → TX FIFO 1 → SPI TX → uio[4] SCK
+                                                   uio[5] MOSI
+                                                   uio[7] CS (active low)
+```
+
+At 60 MHz, feed idle-high 2 Mbaud 8N1 to channel 0. Channel 1 sends one
+MSB-first byte per chip select at 5 MHz in SPI mode 0. It ignores MISO.
+The receiver halts on a bad stop bit. There is no UART flow control.
+
+```sh
+python3 -m tools.assembler bridge_uart_rx -o rx.bin
+python3 -m tools.assembler bridge_spi_tx -o tx.bin
+make test-bridge
+```
+
+With the project selected and clocked, copy the two images and
+[host.py](tools/host.py) to the board, then run the following.
+
+```python
+from host import from_board
+
+chip = from_board(tt)
+assert chip.revision() >= 5
+for channel, name in enumerate(("rx.bin", "tx.bin")):
+    with open(name, "rb") as f:
+        chip.load(channel, f.read())
+chip.set_fifo_route(0)  # RX0 to TX1, after both loads
+assert chip.fifo_routes() == 1
+chip.start_both()
+```
+
+Stop both channels before changing routes. See the
+[routing contract](docs/architecture.md#revision-5-fifo-routing) for
+ownership, backpressure and restart behavior.
+
 ## Revision 4 packet engines
 
 Each lane can share its program SRAM with packet data. Load a program to
@@ -125,6 +168,7 @@ and uio[4..7] on channel 1. Each image can run on either channel.
 
 | Image | Rows | Behavior |
 | --- | ---: | --- |
+| `bridge_uart_rx`, `bridge_spi_tx` | 8 RX, 4 TX | UART on lane 0 P0 to write-only SPI on lane 1 via the RX0 to TX1 route |
 | `uart_tx`, `uart_rx` | 6 TX, 8 RX | 115200 baud 8N1 on P0, 521 clocks per bit. Use both channels for full duplex |
 | `ps2_rx` | 16 | PS/2 device-to-host receiver. P0 clock, P1 data, both inputs |
 | `usb_button` | 225 | Low-speed HID enumeration and a one-bit interrupt IN report from P3 |
@@ -219,6 +263,7 @@ When updating the flow, compare the versions with the
 | --- | --- |
 | `make config` | Generated `src/user_config.json` and `src/config_merged.json` |
 | `make test` | RTL results in `test/results.xml` and waveform in `test/tb.fst` |
+| `make test-bridge` | FIFO routing tests and four UART rates in `test/output/bridge.xml` |
 | `make test-packet-gates` | Yosys proof of packet write enables and the receive phase invariant |
 | `make harden` | LibreLane reports in `runs/wokwi/` and local artifacts in `tt_submission/` |
 | `make hold-report` | [Trace hold repairs](docs/hold-repair.md) to the tightest path through each delay cell in `test/output/holds/hold_cells.csv` |

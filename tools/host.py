@@ -74,6 +74,21 @@ class Emulator:
     def revision(self):
         return self.command(7, 15)
 
+    def fifo_routes(self):
+        """Bit i routes RX on channel i to TX on the other channel."""
+        if self.revision() < 5:
+            raise RuntimeError("FIFO routing needs protocol engine revision 5")
+        return self.command(1, 15)
+
+    def set_fifo_route(self, source, enabled=True):
+        """Change one direction while both channels are stopped, after loading."""
+        if source not in (0, 1):
+            raise ValueError("Channel must be 0 or 1")
+        if self.revision() < 5:
+            raise RuntimeError("FIFO routing needs protocol engine revision 5")
+        self.status(source)
+        self.command(1, 13 if enabled else 14)
+
     def packet_status(self, channel):
         """Return error code, received size and busy flag. Read at a stable program boundary."""
         self.status(channel)

@@ -145,7 +145,7 @@ async def shared_clock_activity(dut):
         dut.ui_in.value = 0
         await b.cycles(3)
     assert pulses == 0
-    assert await b.command(7, 15) == 4
+    assert await b.command(7, 15) == 5
     assert pulses == 1
     await b.command(1, 1, reject=True)
     await b.cycles(16)

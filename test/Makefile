@@ -52,9 +52,9 @@ VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,packet_checks,field_checks
+COCOTB_TEST_MODULES = test,packet_checks,field_checks,route_checks
 ifneq ($(GATES),yes)
-COCOTB_TEST_MODULES = test,packet_checks,field_checks,power_checks
+COCOTB_TEST_MODULES := $(COCOTB_TEST_MODULES),power_checks
 endif
 
 # include cocotb's make rules to take care of the simulator setup

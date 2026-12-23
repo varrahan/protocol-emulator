@@ -107,6 +107,33 @@ def test_invalid_image_does_not_clear_chip():
     assert not writes
 
 
+def test_fifo_route_commands():
+    h = Emulator(None, None)
+    calls = []
+
+    def command(code, data=0):
+        calls.append((code, data))
+        return 5 if code == 7 else 2
+
+    h.command = command
+    with pytest.raises(ValueError):
+        h.set_fifo_route(2)
+    assert calls == []
+    h.set_fifo_route(1)
+    assert calls == [(7, 15), (0, 1), (1, 13)]
+    assert h.fifo_routes() == 2
+    h.set_fifo_route(0, False)
+    assert calls[-3:] == [(7, 15), (0, 0), (1, 14)]
+
+    calls.clear()
+    h.command = lambda code, data=0: calls.append((code, data)) or 4
+    with pytest.raises(RuntimeError, match="revision 5"):
+        h.set_fifo_route(1)
+    with pytest.raises(RuntimeError, match="revision 5"):
+        h.fifo_routes()
+    assert calls == [(7, 15), (7, 15)]
+
+
 def test_busy_or_missing_hardware():
     writes = []
     h = Emulator(writes.append, lambda: 0, delay=lambda us: None, polls=2)

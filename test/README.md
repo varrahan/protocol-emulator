@@ -70,8 +70,9 @@ After the initial setup, each SPI byte takes 104 system clocks, 19 execution
 clocks, 103 timing clocks and three SRAM reads. The testbench starts the
 clock low to latch reset before the first rising edge. [clock_gate.v](clock_gate.v)
 is a low-phase latch model for RTL simulation. The routed netlist uses the
-IHP library cells. Both flows run the same 45 functional cases from
-[test.py](test.py) and [packet_checks.py](packet_checks.py).
+IHP library cells. Both flows run the same functional cases from
+[test.py](test.py), [packet_checks.py](packet_checks.py) and
+[route_checks.py](route_checks.py).
 [field_checks.py](field_checks.py) monitors all eight packet configuration
 clocks and their data in both flows. It checks the four independent writes,
 a timeout during decode, lane isolation and clearing the configuration.
@@ -110,6 +111,30 @@ disarm a live count and cancel a pulse while preserving a completed capture
 on the other lane. The RTL pulse counters require exactly 1,024 watchdog
 edges for a 1,024-clock wait. The execution and context banks wake on
 the final edge. A pin-only abort consumes no watchdog pulses.
+
+### Revision 5 FIFO routes
+
+[route_checks.py](route_checks.py) drives only top-level ports. The standard
+suite includes the 2 Mbaud case. Run `make test-bridge` from the repository
+root to repeat it at 1 Mbaud, 500 kbaud and 250 kbaud as well. The sweep
+writes `test/output/bridge.xml`. The lower rates use the same UART receiver
+builder with a different bit period.
+
+* The blocking host driver loads the UART and SPI programs, routes RX0 to
+  TX1 and starts both channels. Each rate sends all 256 byte values in a
+  permuted sequence, with consecutive 8N1 frames at exact integer periods
+  and no host traffic. The monitor checks GPIO direction, active-low CS,
+  eight mode 0 clocks per byte, six core clocks per half-cycle, data order
+  and empty queues at the end. No external loopback connects the lanes.
+* The ownership test covers a staged low TX nibble, access to reserved and
+  unreserved endpoints, live configuration rejection, a STOP edge with
+  data pending, and recovery through disable, CLEAR and deselection.
+* Reverse routing fills TX0 and RX1, stalls a packet drain and checks the
+  original TX prefix followed by every routed byte after the sink resumes.
+* With a stalled sink, an unconditional producer faults on its seventeenth
+  push. The host and the peer recover the eight bytes in each queue.
+* Concurrent packet drains and fills check both routes with different
+  payloads. Reset must restore host ownership.
 
 ### Split memory
 

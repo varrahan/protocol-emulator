@@ -118,7 +118,7 @@ async def host_driver_spi_loopback(dut):
     @bridge
     def transact():
         h = Emulator(lambda x: port.__setitem__(0, x), lambda: port[1], delay)
-        assert h.revision() == 4
+        assert h.revision() == 5
         h.load(0, spi_controller().image())
         assert h.event_status(0) == (0, False, False)
         assert h.receive(0) is None

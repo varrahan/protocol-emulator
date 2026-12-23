@@ -28,6 +28,24 @@ module tt_um_varrahan_protocol_emulator (
     wire [3:0] result0, result1;
     wire start_pair = request && cmd == 1 && data == 3 && (&ready);
 
+    // Bit i gives the link exclusive access to RX[i] and TX[1-i].
+    // Keep the route across STOP, but disarm both directions on a reload.
+    reg [1:0] routes;
+    wire [1:0] rx_valid, tx_full, half_tx;
+    wire [7:0] rx0, rx1;
+    wire route_cmd = cmd == 1 && data >= 13;
+    wire route_write = data != 15;
+    wire route_reject = route_write && ((|running) ||
+                        (data == 13 && (selected ? half_tx[0] : half_tx[1])));
+    wire clear = request && cmd == 1 && data == 0;
+    wire stop = request && cmd == 1 && data == 2;
+
+    // Decide from registered occupancy only. Each accepted transfer pops
+    // and pushes on the same edge, with no path through the peer's decoder.
+    wire active = (&running) && !reset && !clear && !stop;
+    wire move01 = active && routes[0] && rx_valid[0] && !tx_full[1];
+    wire move10 = active && routes[1] && rx_valid[1] && !tx_full[0];
+
     assign uo_out = {ack, error, running, reply};
     // Retain the original two synchronizer stages for every input.
     always @(posedge clk) begin
@@ -54,6 +72,13 @@ module tt_um_varrahan_protocol_emulator (
         pin_prev <= reset ? 8'd0 : pin_sync;
 
     always @(posedge core_clk) begin
+        if (reset || clear)
+            routes <= 0;
+        else if (request && route_cmd && route_write && !route_reject)
+            routes[selected] <= data == 13;
+    end
+
+    always @(posedge core_clk) begin
         if (reset) begin
             selected <= 0;
             ack <= 0;
@@ -61,8 +86,8 @@ module tt_um_varrahan_protocol_emulator (
             reply <= 0;
         end else if (request) begin
             ack <= host_sync[7];
-            error <= reject[lane];
-            reply <= lane ? result1 : result0;
+            error <= route_cmd ? route_reject : reject[lane];
+            reply <= route_cmd ? {2'b0, routes} : (lane ? result1 : result0);
             if (cmd == 0)
                 selected <= data[0];
         end
@@ -71,14 +96,20 @@ module tt_um_varrahan_protocol_emulator (
     protocol_channel lane0 (
         .clk(core_clk), .reset(reset), .pins(pin_sync[3:0]), .prev(pin_prev[3:0]),
         .drive(uio_out[3:0]), .oe(uio_oe[3:0]),
-        .cmd(cmd), .data(data), .request(request && !lane),
+        .cmd(cmd), .data(data), .request(request && !lane && !route_cmd),
+        .rx_routed(routes[0]), .tx_routed(routes[1]),
+        .route_pop(move01), .route_push(move10), .route_data(rx1),
+        .rx_mail(rx0), .rx_valid(rx_valid[0]), .tx_full(tx_full[0]), .half_tx(half_tx[0]),
         .start_pair(start_pair), .ready(ready[0]), .running(running[0]),
         .reject(reject[0]), .reply(result0), .mark(mark[0]), .peer(mark[1])
     );
     protocol_channel lane1 (
         .clk(core_clk), .reset(reset), .pins(pin_sync[7:4]), .prev(pin_prev[7:4]),
         .drive(uio_out[7:4]), .oe(uio_oe[7:4]),
-        .cmd(cmd), .data(data), .request(request && lane),
+        .cmd(cmd), .data(data), .request(request && lane && !route_cmd),
+        .rx_routed(routes[1]), .tx_routed(routes[0]),
+        .route_pop(move10), .route_push(move01), .route_data(rx0),
+        .rx_mail(rx1), .rx_valid(rx_valid[1]), .tx_full(tx_full[1]), .half_tx(half_tx[1]),
         .start_pair(start_pair), .ready(ready[1]), .running(running[1]),
         .reject(reject[1]), .reply(result1), .mark(mark[1]), .peer(mark[0])
     );
