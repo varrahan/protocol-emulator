@@ -32,6 +32,15 @@ report_worst_slack -min -digits 6
 # A delay can feed several paths, including paths other than the
 # worst one in the individual report. Record every possible endpoint.
 if {[info exists ::env(HOLD_DESTINATIONS)]} {
+    if {[info exists ::env(SRAM_SETUP)]} {
+        puts "SETUP_BEGIN"
+        report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -path_delay max \
+            -group_path_count 1 -format full -fields {capacitance} -digits 6 -no_line_splits
+        report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -to [get_pins *gate/GATE] \
+            -path_delay max -group_path_count 4 -endpoint_path_count 1 \
+            -format full -fields {capacitance} -digits 6 -no_line_splits
+        puts "SETUP_END"
+    }
     puts "SRAM_ELECTRICAL_BEGIN"
     report_check_types -max_slew -max_capacitance -violators -digits 6
     puts "SRAM_ELECTRICAL_END"

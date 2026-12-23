@@ -88,7 +88,20 @@ def test_gated_interface_tree():
     del tree["clkbuf_regs_1"]
     for i in range(12):
         del tree[f"delaybuf_1_{i}"]
-    assert plan(tree)[0] == ["delaybuf_0_4", "delaybuf_2_4", "delaybuf_3_4"]
+    for index in range(4):
+        parent = f"clkbuf_branch{index}"
+        tree[parent] = ("buf_2", "core_gate", None)
+        for stage in range(6):
+            name = f"delaybuf_shared{index}_{stage}"
+            tree[name] = ("buf_2", parent, None)
+            parent = name
+        tree[f"gate{index}"] = ("lgcp_1", parent, None)
+    cuts, small = plan(tree)
+    assert set(cuts) == {"delaybuf_0_4", "delaybuf_0_9", "delaybuf_2_4", "delaybuf_3_4"} | {
+        f"delaybuf_shared{i}_2" for i in range(4)}
+    assert set(cuts).isdisjoint(small)
+    with pytest.raises(ValueError, match="matched core"):
+        plan({**tree, "tap": ("lgcp_1", "delaybuf_shared0_1", None)})
     parents = {"interface_gate": "core_gate", "core_gate": ""}
     flops = {f"{p}_{s}[{i}]": "" for p in ("pin", "host")
              for s in ("meta", "sync") for i in range(8)}

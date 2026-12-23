@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Select local, single-load hold repairs from the first detailed route."""
+"""Select SRAM setup drivers and local hold repairs from the first route."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import csv
@@ -63,7 +63,7 @@ def clears_guard(score, master):
 # Apply the same drive changes as Project.TrimClocks in a disposable
 # timing netlist. A zero-delay SDF arc approximates each stage bypass.
 # The actual post-route guard uses the final SPEF without these overrides.
-def preview_trim(netlist, out):
+def preview_trim(netlist, out, setup):
     text = netlist.read_text()
     bypass, small = plan(read_tree(text))
     remaining = set(small)
@@ -78,8 +78,40 @@ def preview_trim(netlist, out):
     preview = re.sub(r"\bsg13cmos5l_buf_2\s+(\S+)\s+\(", resize, text)
     if remaining:
         raise ValueError(f"Missing trim drivers {sorted(remaining)}")
+    for name, (kind, strength) in setup.items():
+        preview, count = re.subn(
+            rf"\bsg13cmos5l_{kind}_1(?=\s+{re.escape(name)}\s+\()",
+            f"sg13cmos5l_{kind}_{strength}", preview)
+        if count != 1:
+            raise ValueError(f"Expected one setup driver {name}")
     out.write_text(preview)
     return bypass
+
+
+def setup_drivers(report):
+    """Size only heavily loaded data drivers on the worst SRAM read paths."""
+    section = report.partition("SETUP_BEGIN\n")[2].partition("SETUP_END")
+    paths = section[0].split("Startpoint: ")[1:]
+    if not section[1] or not paths:
+        raise ValueError("Missing SRAM setup paths")
+    result = {}
+    for path in paths:
+        match = re.search(r"([-\d.]+)\s+slack \((?:MET|VIOLATED)\)", path)
+        if not match or not re.match(r"lane[01]\.sram_(?:lo|hi)\s", path):
+            raise ValueError("Incomplete SRAM setup report")
+        slack = float(match[1])
+        if slack >= 1.8:
+            continue
+        # OpenSTA reports capacitance in pF. Reserve x4 for loads of
+        # 70 fF or more. On paths under 1.2 ns also repair 40–70 fF.
+        for cap, name, kind in re.findall(
+                r"^ +([\d.]+) +[\d.]+ +[\d.]+ [v^] (\w+)/[XY] \(sg13cmos5l_(buf|inv)_1\)",
+                path.split("data arrival time")[0], re.M):
+            if float(cap) >= 0.070:
+                result[name] = kind, 4
+            elif slack < 1.2 and float(cap) >= 0.040:
+                result.setdefault(name, (kind, 2))
+    return result
 
 
 def mask(path, names, bypass=()):
@@ -140,7 +172,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
 
     sinks = {name: set() for name in candidates}
     preview = out / "trim-preview.v"
-    bypass = preview_trim(nl, preview)
+    slow, = [corner for corner in corners if "_slow_" in corner]
 
     def evaluate(stage, names):
         sdf = out / f"{stage}.sdf"
@@ -154,6 +186,8 @@ def select(out, corners, libs, memory, nl, spef, layout):
                        CELLS=str(at_corner(libs, corner)), MEMORY=str(at_corner(memory, corner)))
             if stage == "single":
                 env["HOLD_DESTINATIONS"] = "1"
+                if corner == slow:
+                    env["SRAM_SETUP"] = "1"
             else:
                 env["HOLD_MASK"] = str(sdf)
             path = out / f"{stage}-{corner}.rpt"
@@ -197,6 +231,11 @@ def select(out, corners, libs, memory, nl, spef, layout):
         return worst, {n for n, score in worst.items() if clears_guard(score, loads[n])}
 
     single, eligible = evaluate("single", candidates)
+    setup = setup_drivers((out / f"single-{slow}.rpt").read_text())
+    bypass = preview_trim(nl, preview, setup)
+    with (out / "setup.txt").open("w") as f:
+        for name, (kind, strength) in sorted(setup.items()):
+            print(name, kind, strength, file=f)
     # A short path to a macro or its clock gate can be hidden behind a
     # worse register path. Protect every such sink, regardless of path rank.
     eligible = {n for n in eligible if not any(

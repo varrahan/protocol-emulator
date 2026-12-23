@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Keep all placement and existing routes except the data nets being joined.
+# Keep unrelated placements and routes fixed during the data repairs.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
 set block [ord::get_db_block]
@@ -78,6 +78,36 @@ close $f
 global_route -start_incremental
 foreach name $names {prune_hold $block $name}
 puts "Removed [llength $names] data hold cells"
+
+# Change only x1 signal repeaters selected on the first extracted route.
+# Free both incident routes since the pin coordinates can change.
+proc size_read_paths {block} {
+    set f [open [file join $::env(STEP_DIR) setup.txt] r]
+    set plan [read $f]
+    close $f
+    set resized {}
+    foreach {name kind strength} $plan {
+        set inst [$block findInst $name]
+        if {$kind ni {buf inv} || $strength ni {2 4} || $inst eq "NULL" ||
+            [[$inst getMaster] getName] ne "sg13cmos5l_${kind}_1"} {
+            error "Unexpected setup driver $name"
+        }
+        foreach pin [list A [expr {$kind eq "buf" ? "X" : "Y"}]] {
+            set net [[$inst findITerm $pin] getNet]
+            if {[$net getSigType] ne "SIGNAL" || [llength [$net getBTerms]] ||
+                [$net getWireType] eq "FIXED"} {error "Protected net at $name/$pin"}
+            if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+        }
+        set target "sg13cmos5l_${kind}_$strength"
+        set master [[ord::get_db] findMaster $target]
+        if {$master eq "NULL"} {error "Missing $target"}
+        $inst swapMaster $master
+        if {[[$inst getMaster] getName] ne $target} {error "Failed to resize $name"}
+        puts "Sized SRAM read driver $name to $target"
+        lappend resized $name
+    }
+    return $resized
+}
 # Use the first extracted route to find long gated clock branches and
 # overloaded read outputs. Never add a driver on the primary clock.
 proc repair_sram_drivers {block} {
@@ -197,8 +227,9 @@ proc protect_inputs {block} {
 
     set f [open [file join $dir added.txt] w]
     set drivers [repair_sram_drivers $block]
-    if {$count || $drivers} {
-        # Only new drivers and delays may move. Existing routes terminate at
+    set resized [size_read_paths $block]
+    if {$count || $drivers || [llength $resized]} {
+        # Only new or resized cells may move. Existing routes terminate at
         # the original pin locations, even on unrelated data paths.
         set fixed {}
         set added 0
@@ -209,7 +240,7 @@ proc protect_inputs {block} {
                 incr added
             } elseif {[regexp {^(clkbuf_sram_|readbuf_eco_)} [$inst getName]]} {
                 incr isolated
-            } elseif {[$inst getPlacementStatus] eq "PLACED"} {
+            } elseif {[$inst getPlacementStatus] eq "PLACED" && [$inst getName] ni $resized} {
                 lappend fixed $inst
                 $inst setPlacementStatus FIRM
             }

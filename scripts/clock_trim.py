@@ -6,8 +6,7 @@ import re
 
 # Delay stages are numbered from each source, starting at one. Keep
 # both ends at x2 so the primary net and register-tree roots stay intact.
-# The second always-on cut advances the host data feeding SRAM write
-# inputs by another 41 ps at fast PVT. Keep stage 10 on this branch.
+# Keep the older register-only plan for layouts without the interface gate.
 BYPASS_STAGES = {"PIN": (5,), "core_gate": (5, 10),
                  "lane0.packet_gate": (5,), "lane1.packet_gate": (5,)}
 
@@ -42,6 +41,36 @@ def read_tree(netlist):
     return {n: (cell, sources[clk], q) for n, (cell, clk, q) in loads.items()}
 
 
+def shared_cuts(tree, children):
+    """Advance the four long core branches together and keep every gate tap."""
+    cuts = set()
+    for start, (_, parent, _) in tree.items():
+        if not start.startswith("delaybuf_") or not parent.startswith("clkbuf_"):
+            continue
+        source = parent
+        seen = set()
+        while source.startswith("clkbuf_"):
+            if source in seen:
+                raise ValueError(f"Clock loop at {source}")
+            seen.add(source)
+            source = tree[source][1]
+        if source != "core_gate":
+            continue
+        chain = [start]
+        while len(children[chain[-1]]) == 1:
+            nxt, = children[chain[-1]]
+            if not nxt.startswith("delaybuf_"):
+                break
+            chain.append(nxt)
+        # Cut stage three only in the long, unbranched runs, well before
+        # the first gate tap. Keep both ends and every SRAM leaf intact.
+        if len(chain) >= 6:
+            cuts.add(chain[2])
+    if len(cuts) != 4:
+        raise ValueError("Expected four matched core clock branches")
+    return cuts
+
+
 def plan(tree):
     children = defaultdict(list)
     for name, (cell, parent, _) in tree.items():
@@ -54,8 +83,7 @@ def plan(tree):
     if len(roots) != 1:
         raise ValueError("Expected one primary x8 driver")
 
-    # Only cut serial balancing stages feeding register trees. In
-    # particular, never bypass a driver on the way to a gate or SRAM.
+    # Identify serial balancing stages feeding register trees.
     chains = {}
     for name in tree:
         if not name.startswith("clkbuf_regs_"):
@@ -80,6 +108,13 @@ def plan(tree):
         raise ValueError("Missing register clock chain")
     bypass = {chain[stage-1] for root, chain in chains.items()
               for stage in BYPASS_STAGES[root]}
+    if "interface_gate" in tree:
+        # Match the earlier launch from the synchronizers to the earlier
+        # capture on both lanes. Screen the combined change before pruning.
+        if len(chains["PIN"]) <= 10:
+            raise ValueError("Short synchronizer balancing chain")
+        bypass.add(chains["PIN"][9])
+        bypass.update(shared_cuts(tree, children))
     small = {n for chain in chains.values() for n in chain[1:-1]}
 
     for name, (_, parent, _) in tree.items():

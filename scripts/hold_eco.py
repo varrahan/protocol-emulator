@@ -69,6 +69,31 @@ def check_selection(step, removed):
     print(f"Verified {len(touched)} distinct destinations at the {GUARD_NS*1000:g} ps screen.")
 
 
+def check_setup_drivers(step, initial, final):
+    """Check all signal repeater substitutions, including unexpected changes."""
+    pattern = re.compile(r"\bsg13cmos5l_((?:buf|inv)_\d+)\s+(\S+)\s+\(")
+
+    def drivers(text):
+        return {n: cell for cell, n in pattern.findall(text)
+                if not n.startswith(("clkbuf_", "delaybuf_", "clkload"))}
+
+    expected = drivers(initial)
+    changes = (step / "setup.txt").read_text().splitlines()
+    for row in changes:
+        name, kind, size = row.split()
+        if size not in {"2", "4"} or expected.get(name) != f"{kind}_1":
+            raise ValueError(f"Invalid setup substitution at {name}")
+        expected[name] = f"{kind}_{size}"
+    actual = drivers(final)
+    # The independent SRAM electrical repair may add read isolators.
+    for name in actual.keys() - expected.keys():
+        if name.startswith("readbuf_eco_") and actual[name] == "buf_2":
+            expected[name] = actual[name]
+    if actual != expected:
+        raise ValueError("Unexpected signal buffer or inverter changes")
+    print(f"Verified {len(changes)} SRAM setup driver substitutions")
+
+
 def check_eco(run):
     first, = run.glob("*-openroad-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
@@ -82,6 +107,7 @@ def check_eco(run):
     after = set(pattern.findall(result.read_text()))
     step, = run.glob("*-project-prunehold")
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
+    check_setup_drivers(step, nl.read_text(), result.read_text())
     if (not after or before - after != selected(run) or after - before != set(added)
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")

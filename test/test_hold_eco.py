@@ -5,7 +5,41 @@ import pytest
 from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_removed_pins,
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
+from scripts.hold_eco import check_setup_drivers
+from scripts.select_holds import setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
+
+
+def test_sram_setup_selection():
+    path = """Startpoint: lane1.sram_lo (clocked by clk)
+   0.070000    0.42    8.9 ^ wire1/X (sg13cmos5l_buf_1)
+   0.040000    0.31    9.2 v logic/Y (sg13cmos5l_inv_1)
+   0.039999    0.27    9.5 ^ local/X (sg13cmos5l_buf_1)
+   0.080000    0.42    9.9 v other/Y (sg13cmos5l_nand4_1)
+   0.080000    0.55   10.4 ^ strong/X (sg13cmos5l_buf_2)
+                       10.4   data arrival time
+   0.090000    0.21   18.0 ^ clock/X (sg13cmos5l_buf_1)
+                       {}   slack (MET)
+"""
+    def select(slack):
+        return setup_drivers("SETUP_BEGIN\n" + path.format(slack) + "SETUP_END")
+
+    assert select(0.9) == {"wire1": ("buf", 4), "logic": ("inv", 2)}
+    assert select(1.2) == {"wire1": ("buf", 4)}
+    assert select(1.8) == {}
+    with pytest.raises(ValueError, match="Missing SRAM"):
+        setup_drivers(path.format(1.0))
+
+
+def test_sram_setup_audit(tmp_path):
+    initial = "sg13cmos5l_buf_1 wire1 ();\nsg13cmos5l_inv_1 invert ();"
+    final = initial.replace("buf_1", "buf_4")
+    (tmp_path / "setup.txt").write_text("wire1 buf 4\n")
+    check_setup_drivers(tmp_path, initial, final)
+    with pytest.raises(ValueError, match="Unexpected signal"):
+        check_setup_drivers(tmp_path, initial, final.replace("inv_1", "inv_2"))
+    with pytest.raises(ValueError, match="Invalid setup"):
+        check_setup_drivers(tmp_path, final, final)
 
 
 def test_clock_via_and_patch(tmp_path):
