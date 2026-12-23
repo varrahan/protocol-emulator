@@ -41,10 +41,13 @@ rejection of unintended clock changes.
 | Predicate wake-up | After 1,024 clocks, use a one-clock pin pulse to trigger a compare. Check the next branch, timing, TX arrival, stop, restart and deselection |
 | Timed interrupt | Interrupt a long wait, measure the next delay, branch on a miss and verify writes on every matched self-loop |
 
-The five RTL-only [activity tests](power_checks.py) count gated clock
+The six RTL-only [activity tests](power_checks.py) count gated clock
 edges. The shared gate stays closed for 96 cycles of input noise, pulses
 once per stopped command (including rejection), clocks every cycle with
-one lane waiting on TX, closes after STOP and reopens on reset.
+one lane waiting on TX, closes after STOP and reopens on reset. The interface
+gate test covers a stopped input change, a one-cycle pulse, back-to-back
+changes, idle waits, host replies and reset. The first RTL and gate test
+also checks both packet engines for a known idle state before any SRAM read.
 
 The [standalone FIFO sweep](fifo_tb.v) runs with `make test-fifo` and
 as part of `make check`. It reaches each read position and occupancy, then

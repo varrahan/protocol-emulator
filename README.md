@@ -8,14 +8,15 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design](docs/sram-banks.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing and power](docs/revision5-clocks.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. The linked physical design and power results cover Revision 4.
+unchanged. The [clock tree comparison](docs/revision5-clocks.md) includes
+both Revision 5 layouts and the stable [Revision 4 baseline](docs/sram-banks.md).
 
 ```text
 uio[0] → UART RX → RX FIFO 0 → TX FIFO 1 → SPI TX → uio[4] SCK
@@ -90,14 +91,17 @@ Both banks hold a waiting row with their clocks stopped. Integrated
 clock gates keep the loader, FIFO storage and inactive control registers quiet.
 When both channels stop, a shared gate also pauses the SRAM clocks,
 pin history and reply registers. The host and pin synchronizers stay
-live, so the next command uses the same acknowledgment timing.
+live, so the next command uses the same acknowledgment timing. While a
+channel runs, a second gate clocks the 17 interface registers only on
+reset, a host request or a change in the synchronized pins.
 Clock tree synthesis starts with ×2 buffers and a primary driver
 resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
 share these gates. The four CRC configuration words retain independent
 write clocks. The physical flow screens hold removals against the planned
-clock changes, bypasses five balancing stages and checks the 110 ps guard
-on the final extraction. See the [60 MHz timing and power results](docs/sram-banks.md),
+clock changes, bypasses three balancing stages after routing and checks
+the 110 ps guard on the affected endpoints using the final extraction.
+See the [60 MHz timing and power results](docs/revision5-clocks.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).
 

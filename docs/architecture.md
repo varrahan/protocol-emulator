@@ -60,15 +60,23 @@ sampling interval can be missed. A peer sees a change of marker on the next
 clock. Pin groups are fixed. The channels can exchange events via markers
 and bytes via the optional FIFO routes. Pin-level loopback uses external wiring.
 
-### Shared clock gate
+### Shared and interface clock gates
 
 The [top level](../src/project.v) continuously clocks both synchronizer
 stages for all host and pin inputs. The integrated `core_gate` opens on
 reset (including deselection), a pending synchronized request, or either
-running flag. It supplies both channels, the four SRAM clock gates, the pin history
-bank and the seven host response and selection bits. All state stays
-powered. With both channels stopped and no request, even changes to pins
-or host payload bits leave this gate closed.
+running flag. It supplies both channels, the four SRAM clock gates and the
+interface gate. All state stays powered. Outside reset, changes to pins
+or host payload bits leave this gate closed when both channels are
+stopped and there is no request.
+
+The child `interface_gate` clocks eight pin history bits, seven host response
+and selection bits and two route bits. It opens on reset, a synchronized
+request or a difference between `pin_sync` and `pin_prev`. If it skips a
+core edge, pin history already holds the value that edge would have written.
+While a channel runs, the leading and trailing edges of a synchronized pin
+pulse each cause a sample, even on successive cycles. FIFO transfers
+continue on the channel clocks without requiring a host transaction.
 
 A request gets the ordinary ACK edge, including when the command is
 rejected. A pin debug read uses the live synchronized sample. An accepted
