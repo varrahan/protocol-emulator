@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Select SRAM setup drivers and local hold repairs from the first route."""
+"""Select setup drivers and local hold repairs from the first route."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import csv
@@ -114,6 +114,20 @@ def setup_drivers(report):
     return result
 
 
+def output_driver(report):
+    """Speed up one heavily loaded internal branch on the worst output enable."""
+    path, end, _ = report.partition("OUTPUT_BEGIN\n")[2].partition("OUTPUT_END")
+    if not end or not re.search(r"^Endpoint: uio_oe\[\d+\] ", path, re.M):
+        raise ValueError("Missing output enable setup path")
+    # OpenSTA reports pF. Restrict this to fanout repeaters, leaving
+    # the clock tree, final port drivers and point-to-point wires alone.
+    loads = [(float(cap), name) for cap, name in re.findall(
+        r"^ +([\d.]+) +[\d.]+ +[\d.]+ [v^] (fanout\d+)/X \(sg13cmos5l_buf_1\)",
+        path.split("data arrival time")[0], re.M)]
+    cap, name = max(loads, default=(0.0, None))
+    return {name: ("buf", 2)} if cap >= 0.060 else {}
+
+
 def mask(path, names, bypass=()):
     # Override just the selected A->X cell arcs in a disposable STA process.
     # The extracted net delays remain in the model. Signoff uses no overlay.
@@ -173,6 +187,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
     sinks = {name: set() for name in candidates}
     preview = out / "trim-preview.v"
     slow, = [corner for corner in corners if "_slow_" in corner]
+    typical, = [corner for corner in corners if "_typ_" in corner]
 
     def evaluate(stage, names):
         sdf = out / f"{stage}.sdf"
@@ -189,6 +204,8 @@ def select(out, corners, libs, memory, nl, spef, layout):
                 env["HOLD_DESTINATIONS"] = "1"
                 if corner == slow:
                     env["SRAM_SETUP"] = "1"
+                if corner == typical:
+                    env["OUTPUT_SETUP"] = "1"
             else:
                 env["HOLD_MASK"] = str(sdf)
             path = out / f"{stage}-{corner}.rpt"
@@ -233,6 +250,8 @@ def select(out, corners, libs, memory, nl, spef, layout):
 
     single, eligible = evaluate("single", candidates)
     setup = setup_drivers((out / f"single-{slow}.rpt").read_text())
+    for name, driver in output_driver((out / f"single-{typical}.rpt").read_text()).items():
+        setup.setdefault(name, driver)
     bypass = preview_trim(nl, preview, setup)
     with (out / "setup.txt").open("w") as f:
         for name, (kind, strength) in sorted(setup.items()):

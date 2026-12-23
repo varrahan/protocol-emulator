@@ -81,7 +81,7 @@ puts "Removed [llength $names] data hold cells"
 
 # Change only x1 signal repeaters selected on the first extracted route.
 # Free both incident routes since the pin coordinates can change.
-proc size_read_paths {block} {
+proc size_setup_paths {block} {
     set f [open [file join $::env(STEP_DIR) setup.txt] r]
     set plan [read $f]
     close $f
@@ -103,7 +103,7 @@ proc size_read_paths {block} {
         if {$master eq "NULL"} {error "Missing $target"}
         $inst swapMaster $master
         if {[[$inst getMaster] getName] ne $target} {error "Failed to resize $name"}
-        puts "Sized SRAM read driver $name to $target"
+        puts "Sized setup driver $name to $target"
         lappend resized $name
     }
     return $resized
@@ -252,7 +252,7 @@ proc protect_inputs {block} {
     close $pads
     set f [open [file join $dir added.txt] w]
     set drivers [repair_sram_drivers $block]
-    set resized [size_read_paths $block]
+    set resized [size_setup_paths $block]
     if {$count || $drivers || [llength $resized]} {
         # Only new or resized cells may move. Existing routes terminate at
         # the original pin locations, even on unrelated data paths.

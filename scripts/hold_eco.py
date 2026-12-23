@@ -93,7 +93,7 @@ def check_setup_drivers(step, initial, final):
             expected[name] = actual[name]
     if actual != expected:
         raise ValueError("Unexpected signal buffer or inverter changes")
-    print(f"Verified {len(changes)} SRAM setup driver substitutions")
+    print(f"Verified {len(changes)} setup driver substitutions")
 
 
 def check_padding(plan, nets, guards):

@@ -41,6 +41,12 @@ if {[info exists ::env(HOLD_DESTINATIONS)]} {
             -format full -fields {capacitance} -digits 6 -no_line_splits
         puts "SETUP_END"
     }
+    if {[info exists ::env(OUTPUT_SETUP)]} {
+        puts "OUTPUT_BEGIN"
+        report_checks -to [get_ports uio_oe*] -path_delay max -group_path_count 1 \
+            -format full -fields {capacitance} -digits 6 -no_line_splits
+        puts "OUTPUT_END"
+    }
     puts "SRAM_ELECTRICAL_BEGIN"
     report_check_types -max_slew -max_capacitance -violators -digits 6
     puts "SRAM_ELECTRICAL_END"

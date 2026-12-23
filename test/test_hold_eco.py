@@ -6,7 +6,7 @@ from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
 from scripts.hold_eco import check_padding, check_setup_drivers
-from scripts.select_holds import setup_drivers
+from scripts.select_holds import output_driver, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
 
 
@@ -51,6 +51,21 @@ def test_sram_setup_selection():
     assert select(1.8) == {}
     with pytest.raises(ValueError, match="Missing SRAM"):
         setup_drivers(path.format(1.0))
+
+
+def test_output_setup_driver():
+    report = """OUTPUT_BEGIN
+Startpoint: launch
+Endpoint: uio_oe[6] (output port clocked by clk)
+   0.061000 0.2 2.0 ^ fanout1/X (sg13cmos5l_buf_1)
+   0.067000 0.3 3.0 v fanout2/X (sg13cmos5l_buf_1)
+   0.080000 0.3 4.0 v fanout3/X (sg13cmos5l_buf_2)
+   0.090000 0.2 5.0 ^ wire4/X (sg13cmos5l_buf_1)
+OUTPUT_END"""
+    assert output_driver(report) == {"fanout2": ("buf", 2)}
+    assert output_driver(report.replace("0.06", "0.05")) == {}
+    with pytest.raises(ValueError, match="Missing output"):
+        output_driver(report.replace("uio_oe", "uio_out"))
 
 
 def test_sram_setup_audit(tmp_path):
