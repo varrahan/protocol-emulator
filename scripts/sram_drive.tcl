@@ -60,6 +60,8 @@ foreach name {lane0.sram_lo lane0.sram_hi lane1.sram_lo lane1.sram_hi} {
             switch -- [[$driver getMaster] getName] {
                 sg13cmos5l_a21oi_1 {dict set resize $key a21oi_2}
                 sg13cmos5l_nand2_1 {dict set resize $key nand2_2}
+                # Inverted-input NANDs can drive all eight bits of one byte mask.
+                sg13cmos5l_nand2b_1 {dict set resize $key nand2b_2}
                 sg13cmos5l_a21o_1 {dict set resize $key a21o_2}
                 sg13cmos5l_buf_2 {dict set resize $key buf_4}
                 sg13cmos5l_o21ai_1 {lappend isolate $key}
