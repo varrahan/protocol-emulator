@@ -89,8 +89,8 @@
           "orientation": "FS"
         },
         "lane1.sram_hi": {
-          "location": [1295.96, 3.78],
-          "orientation": "FS"
+          "location": [868.84, 588.08],
+          "orientation": "N"
         }
       },
       "gds": [

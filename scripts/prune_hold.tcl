@@ -147,7 +147,7 @@ proc repair_sram_drivers {block} {
             set y [expr {round((5*$y+$v)/6.0)}]
             set prefix clkbuf_sram_
         } else {
-            set y [expr {[[$ram getBBox] yMax]+25000}]
+            set y [sram_access_y $ram 25000]
             set prefix readbuf_eco_
         }
         set signal [get_nets -of_objects [get_pins $pin]]
@@ -234,10 +234,10 @@ proc protect_inputs {block} {
         set signal [get_nets -of_objects [get_pins $pin]]
         if {[llength $signal] != 1} {error "Missing input net for $pin"}
         if {$memory} {
-            # Aim just beyond the FS macro's upper pin edge.
+            # Keep the repair outside the pin edge of either bank row.
             lassign [$input getAvgXY] valid x y
             if {!$valid} {error "Unplaced SRAM pin $pin"}
-            set y [expr {[[$reg getBBox] yMax]+12000}]
+            set y [sram_access_y $reg 12000]
         } else {
             lassign [$reg getLocation] x y
         }
@@ -276,6 +276,13 @@ proc protect_inputs {block} {
         foreach inst $fixed {$inst setPlacementStatus PLACED}
     }
     close $f
+}
+proc sram_access_y {cell gap} {
+    switch -- [$cell getOrient] {
+        MX {return [expr {[[$cell getBBox] yMax] + $gap}]}
+        R0 {return [expr {[[$cell getBBox] yMin] - $gap}]}
+        default {error "Unexpected SRAM orientation for [$cell getName]"}
+    }
 }
 protect_inputs $block
 source [file join [file dirname [info script]] tie_groups.tcl]

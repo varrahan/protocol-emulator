@@ -34,8 +34,10 @@ proc read_branch {pin} {
     }
     set cx [expr {($xmax+$xmin)/2}]
     set cy [expr {($ymax+$ymin)/2}]
+    set upper [expr {[[$pin getInst] getOrient] eq "R0"}]
+    set oy [expr {$upper ? min($y-10000,($y+$cy)/2) : max($y+10000,($y+$cy)/2)}]
     return [list [ord::dbu_to_microns [expr {($x+$cx)/2}]] \
-                 [ord::dbu_to_microns [expr {max($y+10000,($y+$cy)/2)}]]]
+                 [ord::dbu_to_microns $oy]]
 }
 
 set resize {}

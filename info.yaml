@@ -6,7 +6,7 @@ project:
   description: "Dual programmable serial and packet engines with CRC, line coding, frame buffers and event matching"
   language: "Verilog"
   clock_hz: 60000000
-  tiles: "8x4"
+  tiles: "6x4"
   top_module: "tt_um_varrahan_protocol_emulator"
   source_files:
     - "project.v"

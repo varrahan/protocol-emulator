@@ -58,9 +58,10 @@ def layout(path):
         coords[name] = (x + w / 2, y + h / 2)
         kinds[name] = cell.removeprefix("sg13cmos5l_")
         if name.endswith((".sram", ".sram_lo", ".sram_hi")):
-            if orient != "FS":
-                raise ValueError("SRAM pin transform requires the project's FS orientation")
-            pins.update({(name, k): (x + px, y + h - py) for k, (px, py) in ports.items()})
+            if orient not in {"FS", "N"}:
+                raise ValueError(f"Unsupported SRAM orientation {orient}")
+            pins.update({(name, k): (x + px, y + (h - py if orient == "FS" else py))
+                         for k, (px, py) in ports.items()})
     if len(coords) != int(cells.split(" ;")[0]) or len(pins) != expected * len(ports) or not pins:
         raise ValueError("Missing placed SRAM banks or bus pins")
     nets, routes, vias = {}, defaultdict(Counter), {}
