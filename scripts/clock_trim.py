@@ -4,8 +4,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 import re
 
-# Delay stages are numbered from each source, starting at one. Keep
-# both ends at x2 so the primary net and register-tree roots stay intact.
+# Delay stages are numbered from each source, starting at one. Keep the
+# primary net driver and the first stage on that net intact.
 # Keep the older register-only plan for layouts without the interface gate.
 BYPASS_STAGES = {"PIN": (5,), "core_gate": (5, 10),
                  "lane0.packet_gate": (5,), "lane1.packet_gate": (5,)}
@@ -119,6 +119,9 @@ def plan(tree):
         bypass.update((chains["PIN"][9], chains["PIN"][12]))
         bypass.update(shared_cuts(tree, children))
     small = {n for chain in chains.values() for n in chain[1:-1]}
+    if "interface_gate" in tree:
+        # This tail has a single load, the always-on register-tree buffer.
+        small.add(chains["PIN"][-1])
 
     for name, (_, parent, _) in tree.items():
         if not name.startswith(("clkbuf_", "delaybuf_")) or not children[name]:
@@ -132,8 +135,10 @@ def plan(tree):
             source = tree[source][1]
         loads = children[name]
         if name.startswith("delaybuf_"):
-            # Also reduce drive inside unbranched shared balancing runs.
-            if (source == "core_gate" and parent.startswith("delaybuf_")
+            # Include the head of a series run, but never a tap or a
+            # driver connected directly to a gate or memory clock pin.
+            if (source == "core_gate" and (parent.startswith("delaybuf_") or
+                    ("interface_gate" in tree and parent.startswith("clkbuf_")))
                     and len(loads) == 1 and loads[0].startswith("delaybuf_")):
                 small.add(name)
             continue

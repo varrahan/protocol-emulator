@@ -6,8 +6,45 @@ from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
 from scripts.hold_eco import check_padding, check_setup_drivers
-from scripts.select_holds import output_driver, setup_drivers
+from scripts.select_holds import output_drivers, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
+from scripts.tie_groups import check_groups, clusters, write_groups
+
+
+def test_tie_distance_and_fanout():
+    resets = {f"r{i}": (f"t{i}", f"n{i}") for i in range(8)}
+    locations = {name: (0, 0) for i in range(8) for name in (f"r{i}", f"t{i}")}
+    locations["r6"] = (9000, 9000)
+    locations["r7"] = (9000, 9001)
+    groups = list(clusters(locations, resets))
+    assert groups == [("r0", ["r1", "r2", "r3"]), ("r4", ["r5", "r6"])]
+
+
+def test_tie_connectivity(tmp_path):
+    layout = tmp_path / "placed.def"
+    layout.write_text("""UNITS DISTANCE MICRONS 1000 ;
+    - a sg13cmos5l_dfrbpq_1 + PLACED ( 0 0 ) N ;
+    - b sg13cmos5l_dfrbpq_1 + PLACED ( 9000 0 ) FS ;
+    - t1 sg13cmos5l_tiehi + PLACED ( 1000 0 ) FS ;
+    - t2 sg13cmos5l_tiehi + PLACED ( 10000 0 ) N ;
+    - n1 ( a RESET_B ) ( t1 L_HI ) + USE SIGNAL
+    - n2 ( b RESET_B ) ( t2 L_HI ) + USE SIGNAL
+""")
+    path = tmp_path / "tie_groups.txt"
+    write_groups(layout, path)
+    assert path.read_text() == "a t1 n1 b t2 n2\n"
+    kept = (" sg13cmos5l_tiehi t1 (.L_HI(n1));\n"
+            " sg13cmos5l_dfrbpq_1 a (.RESET_B(n1), .D(data));\n")
+    initial = kept + (" sg13cmos5l_tiehi t2 (.L_HI(n2));\n"
+                      " sg13cmos5l_dfrbpq_1 b (.RESET_B(n2));\n")
+    final = kept + " sg13cmos5l_dfrbpq_1 b (.RESET_B(n1));\n"
+    check_groups(layout, initial, final)
+    for bad in (initial, final.replace("b (.RESET_B(n1)", "b (.RESET_B(n2)"), kept):
+        with pytest.raises(ValueError, match="Routed high ties"):
+            check_groups(layout, initial, bad)
+    layout.write_text(layout.read_text().replace("( t2 L_HI )", "( t2 L_LO )"))
+    with pytest.raises(ValueError, match="private high tie"):
+        write_groups(layout, path)
 
 
 def test_local_hold_padding():
@@ -22,7 +59,11 @@ def test_local_hold_padding():
     b = dict(pin="lane0.sram_lo/A_DIN[1]", master=long, min_hold_ns=".074",
              trim_hold_ns=".080", trim_setup_ns="2.65")
     check_padding([a, b], nets, guards)
-    for change in (dict(trim_hold_ns=".125"), dict(trim_setup_ns="2.24"),
+    ram = dict(b, master=short, min_hold_ns=".100", trim_hold_ns=".174")
+    check_padding([a, ram], nets, dict(guards, hold_guard_2=short))
+    with pytest.raises(ValueError, match="Invalid projected"):
+        check_padding([a, dict(ram, trim_hold_ns=".175")], nets, guards)
+    for change in (dict(trim_hold_ns=".140"), dict(trim_setup_ns="2.24"),
                    dict(trim_hold_ns="nan"), dict(master=long)):
         with pytest.raises(ValueError, match="Invalid projected"):
             check_padding([{**a, **change}, b], nets, guards)
@@ -48,7 +89,8 @@ def test_sram_setup_selection():
 
     assert select(0.9) == {"wire1": ("buf", 4), "logic": ("inv", 2)}
     assert select(1.2) == {"wire1": ("buf", 4)}
-    assert select(1.8) == {}
+    assert select(1.8) == {"wire1": ("buf", 4)}
+    assert select(1.9) == {}
     with pytest.raises(ValueError, match="Missing SRAM"):
         setup_drivers(path.format(1.0))
 
@@ -62,10 +104,10 @@ Endpoint: uio_oe[6] (output port clocked by clk)
    0.080000 0.3 4.0 v fanout3/X (sg13cmos5l_buf_2)
    0.090000 0.2 5.0 ^ wire4/X (sg13cmos5l_buf_1)
 OUTPUT_END"""
-    assert output_driver(report) == {"fanout2": ("buf", 2)}
-    assert output_driver(report.replace("0.06", "0.05")) == {}
+    assert output_drivers(report) == {"fanout2": ("buf", 2), "fanout1": ("buf", 2)}
+    assert output_drivers(report.replace("0.06", "0.05")) == {}
     with pytest.raises(ValueError, match="Missing output"):
-        output_driver(report.replace("uio_oe", "uio_out"))
+        output_drivers(report.replace("uio_oe", "uio_out"))
 
 
 def test_sram_setup_audit(tmp_path):

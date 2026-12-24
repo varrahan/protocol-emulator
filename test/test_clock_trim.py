@@ -109,6 +109,10 @@ def test_gated_interface_tree():
                          "delaybuf_2_4", "delaybuf_3_4", "delaybuf_s1"} | {
         f"delaybuf_shared{i}_{j}" for i in range(4) for j in (2, 4)}
     assert set(cuts).isdisjoint(small)
+    assert "delaybuf_0_13" in small and "delaybuf_0_0" not in small
+    for index in range(4):
+        assert f"delaybuf_shared{index}_0" in small
+        assert f"delaybuf_shared{index}_5" not in small
     with pytest.raises(ValueError, match="timing spine"):
         plan({**tree, "tap": ("lgcp_1", "delaybuf_s1", None)})
     with pytest.raises(ValueError, match="matched core"):

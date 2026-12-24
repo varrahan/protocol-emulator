@@ -104,10 +104,11 @@ def check_padding(plan, nets, guards):
         hold, trimmed, setup = (float(row[k]) for k in
                                 ("min_hold_ns", "trim_hold_ns", "trim_setup_ns"))
         long = hold < 0.075
+        limit = 0.175 if ".sram_" in pin else 0.140
         master = "sg13cmos5l_dlygate4sd3_1" if long else "sg13cmos5l_dlygate4sd1_1"
         if (pin in expected or row["master"] != master or
                 not all(map(math.isfinite, (hold, trimmed, setup))) or
-                (not long and trimmed >= 0.125) or setup < (2.65 if long else 2.25)):
+                (not long and trimmed >= limit) or setup < (2.65 if long else 2.25)):
             raise ValueError(f"Invalid projected delay at {pin}")
         expected[pin] = master
 

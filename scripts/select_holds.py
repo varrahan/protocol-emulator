@@ -100,7 +100,7 @@ def setup_drivers(report):
         if not match or not re.match(r"lane[01]\.sram_(?:lo|hi)\s", path):
             raise ValueError("Incomplete SRAM setup report")
         slack = float(match[1])
-        if slack >= 1.8:
+        if slack >= 1.9:
             continue
         # OpenSTA reports capacitance in pF. Reserve x4 for loads of
         # 70 fF or more. On paths under 1.2 ns also repair 40–70 fF.
@@ -114,8 +114,8 @@ def setup_drivers(report):
     return result
 
 
-def output_driver(report):
-    """Speed up one heavily loaded internal branch on the worst output enable."""
+def output_drivers(report):
+    """Protect the two heaviest internal branches on the worst output enable."""
     path, end, _ = report.partition("OUTPUT_BEGIN\n")[2].partition("OUTPUT_END")
     if not end or not re.search(r"^Endpoint: uio_oe\[\d+\] ", path, re.M):
         raise ValueError("Missing output enable setup path")
@@ -124,8 +124,8 @@ def output_driver(report):
     loads = [(float(cap), name) for cap, name in re.findall(
         r"^ +([\d.]+) +[\d.]+ +[\d.]+ [v^] (fanout\d+)/X \(sg13cmos5l_buf_1\)",
         path.split("data arrival time")[0], re.M)]
-    cap, name = max(loads, default=(0.0, None))
-    return {name: ("buf", 2)} if cap >= 0.060 else {}
+    return {name: ("buf", 2) for cap, name in sorted(loads, reverse=True)[:2]
+            if cap >= 0.060}
 
 
 def mask(path, names, bypass=()):
@@ -250,7 +250,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
 
     single, eligible = evaluate("single", candidates)
     setup = setup_drivers((out / f"single-{slow}.rpt").read_text())
-    for name, driver in output_driver((out / f"single-{typical}.rpt").read_text()).items():
+    for name, driver in output_drivers((out / f"single-{typical}.rpt").read_text()).items():
         setup.setdefault(name, driver)
     bypass = preview_trim(nl, preview, setup)
     with (out / "setup.txt").open("w") as f:

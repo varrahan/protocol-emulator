@@ -8,6 +8,7 @@ from pathlib import Path
 from clock_inventory import inventory
 from clock_trim import read_tree, verify
 from hold_eco import check_eco
+from tie_groups import check_groups
 
 
 def check_clock_buffers(run):
@@ -27,6 +28,11 @@ run = Path("runs/wokwi")
 config = json.loads((run / "resolved.json").read_text())
 check_clock_buffers(run)
 check_eco(run)
+first, = run.glob("*-openroad-detailedrouting")
+layout, = first.glob("*.def")
+initial, = first.glob("*.nl.v")
+final, = run.glob("final/nl/*.nl.v")
+check_groups(layout, initial.read_text(), final.read_text())
 corners = config["STA_CORNERS"]
 required = {"nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C"}
 if not required.issubset(corners):

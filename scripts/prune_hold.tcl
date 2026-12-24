@@ -217,7 +217,7 @@ proc protect_inputs {block} {
         if {$min_hold($pin) < 0.075} {
             set delay sg13cmos5l_dlygate4sd3_1
             set required 2.65
-        } elseif {$trim_hold($pin) < 0.125} {
+        } elseif {$trim_hold($pin) < ($memory ? 0.175 : 0.140)} {
             set delay sg13cmos5l_dlygate4sd1_1
             set required 2.25
         } else {
@@ -278,6 +278,8 @@ proc protect_inputs {block} {
     close $f
 }
 protect_inputs $block
+source [file join [file dirname [info script]] tie_groups.tcl]
+share_resets $block
 global_route -end_incremental -allow_congestion
 check_placement -verbose
 write_views

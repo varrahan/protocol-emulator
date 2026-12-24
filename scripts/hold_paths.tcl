@@ -39,6 +39,14 @@ if {[info exists ::env(HOLD_DESTINATIONS)]} {
         report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -to [get_pins *gate/GATE] \
             -path_delay max -group_path_count 4 -endpoint_path_count 1 \
             -format full -fields {capacitance} -digits 6 -no_line_splits
+        # The same endpoint can be reached by two banks. Protect each
+        # launch independently before perturbing the local routing.
+        foreach bank [get_cells {lane*.sram_lo lane*.sram_hi}] {
+            foreach sinks [list [get_pins */D] [get_pins *gate/GATE]] {
+                report_checks -from $bank -to $sinks -path_delay max -group_path_count 1 \
+                    -format full -fields {capacitance} -digits 6 -no_line_splits
+            }
+        }
         puts "SETUP_END"
     }
     if {[info exists ::env(OUTPUT_SETUP)]} {

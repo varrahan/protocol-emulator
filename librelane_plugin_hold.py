@@ -9,6 +9,7 @@ from librelane.steps.openroad import DetailedRouting, OpenROADStep, RCX
 from scripts.clock_trim import write_plan
 from scripts.hold_eco import clock_route, write_patches
 from scripts.select_holds import select
+from scripts.tie_groups import write_groups
 
 
 @Step.factory.register()
@@ -28,6 +29,7 @@ class PruneHold(OpenROADStep):
         spef, = state_in[DesignFormat.SPEF].values()
         layout = Path(state_in[DesignFormat.DEF])
         write_patches(layout, Path(self.step_dir) / "clock_patches.txt")
+        write_groups(layout, Path(self.step_dir) / "tie_groups.txt")
         select(Path(self.step_dir), self.config["STA_CORNERS"], self.config["CELL_LIBS"],
                sram.lib, Path(state_in[DesignFormat.NETLIST]), Path(spef),
                layout)
