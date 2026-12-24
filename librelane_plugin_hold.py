@@ -6,6 +6,7 @@ from librelane.state import DesignFormat
 from librelane.steps import Step
 from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
 
+from scripts.clock_groups import write_regroup
 from scripts.clock_trim import write_plan
 from scripts.hold_eco import clock_route, write_patches
 from scripts.select_holds import select
@@ -63,9 +64,10 @@ class TrimClocks(OpenROADStep):
     id = "Project.TrimClocks"
     name = "Trim Clock Balancing Chains and Size Selected Leaves"
     inputs = OpenROADStep.inputs + [DesignFormat.NETLIST, DesignFormat.DEF]
+    prepare_plan = staticmethod(write_plan)
 
     def run(self, state_in, **kwargs):
-        write_plan(state_in[DesignFormat.NETLIST], self.step_dir)
+        self.prepare_plan(state_in[DesignFormat.NETLIST], self.step_dir)
         views, metrics = super().run(state_in, **kwargs)
         if clock_route(state_in[DesignFormat.DEF]) != clock_route(views[DesignFormat.DEF]):
             raise ValueError("Primary route changed while trimming clock drivers")
@@ -79,6 +81,19 @@ class TrimClocks(OpenROADStep):
 class RouteClocks(RoutePruned):
     id = "Project.RouteClocks"
     name = "Route Trimmed Clock Nets"
+
+
+@Step.factory.register()
+class RegroupClocks(TrimClocks):
+    id = "Project.RegroupClocks"
+    name = "Regroup Local Clock Loads on the Compact Tile"
+    prepare_plan = staticmethod(write_regroup)
+
+
+@Step.factory.register()
+class RouteGroups(RoutePruned):
+    id = "Project.RouteGroups"
+    name = "Route Regrouped Clock Nets"
 
 
 @Step.factory.register()

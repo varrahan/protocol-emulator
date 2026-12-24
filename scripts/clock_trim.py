@@ -216,10 +216,19 @@ def plan(tree):
     return sorted(bypass), sorted(small)
 
 
+def write_actions(directory, small, bypass=(), moves=(), leaves=()):
+    """Emit every list, including empty ones, on each pass through trim_clocks.tcl."""
+    directory = Path(directory)
+    with (directory / "connect.txt").open("w") as out:
+        for row in moves:
+            print(*row, file=out)
+    for filename, names in (("bypass.txt", bypass), ("leaves.txt", leaves), ("resize.txt", small)):
+        (directory / filename).write_text("".join(name + "\n" for name in names))
+
+
 def write_plan(netlist, directory):
     bypass, small = plan(read_tree(Path(netlist).read_text()))
-    for filename, names in (("bypass.txt", bypass), ("resize.txt", small)):
-        (Path(directory) / filename).write_text("".join(name + "\n" for name in names))
+    write_actions(directory, small, bypass=bypass)
 
 
 def verify(before, after):

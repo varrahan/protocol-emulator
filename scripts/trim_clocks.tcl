@@ -21,14 +21,40 @@ proc buf {block name} {
     return $cell
 }
 global_route -start_incremental
-foreach name [filelist bypass.txt] {
-    set cell [buf $block $name]
+foreach {name prev target} [filelist connect.txt] {
+    set cell [$block findInst $name]
+    if {[[$cell getMaster] getName] ni {sg13cmos5l_dfrbpq_1 sg13cmos5l_lgcp_1}} {
+        error "Unexpected clock sink $name"
+    }
+    set term [$cell findITerm CLK]
+    set src [$term getNet]
+    set dst [[[$block findInst $target] findITerm X] getNet]
+    if {[$src getId] != [[[[$block findInst $prev] findITerm X] getNet] getId]} {
+        error "Unexpected clock parent for $name"
+    }
+    clearwire $src;clearwire $dst
+    $term disconnect
+    $term connect $dst
+    puts "Moved $name/CLK from $prev to $target"
+}
+proc bypass {cell leaf} {
+    set name [$cell getName]
     set src [[$cell findITerm A] getNet]
     set dst [[$cell findITerm X] getNet]
-    if {[llength [$dst getITerms]] != 2 || [llength [$src getITerms]] != 2} {error "Not a 1:1 stage $name"}
+    if {$leaf} {
+        # Four sinks per leaf. Before removing the second sibling,
+        # its parent already drives four flops and one remaining leaf.
+        if {[[$cell getMaster] getName] ne "sg13cmos5l_buf_1" ||
+            [llength [$dst getITerms]] != 5 || [llength [$src getITerms]] > 6} {
+            error "Unexpected clock leaf $name"
+        }
+    } elseif {[llength [$dst getITerms]] != 2 || [llength [$src getITerms]] != 2} {
+        error "Not a 1:1 stage $name"
+    }
     clearwire $src;clearwire $dst
     foreach it [$dst getITerms] {
         if {[[$it getInst] getId] == [$cell getId]} {continue}
+        if {$leaf && [[$it getMTerm] getName] ne "CLK"} {error "Non-clock leaf load at $name"}
         $it disconnect
         $it connect $src
     }
@@ -36,6 +62,8 @@ foreach name [filelist bypass.txt] {
     odb::dbNet_destroy $dst
     puts "Cut clock $name"
 }
+foreach name [filelist bypass.txt] {bypass [buf $block $name] 0}
+foreach name [filelist leaves.txt] {bypass [$block findInst $name] 1}
 foreach name [filelist resize.txt] {
     set cell [buf $block $name]
     set src [[$cell findITerm A] getNet]

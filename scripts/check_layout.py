@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from clock_inventory import inventory
+from clock_groups import verify_regroup
 from clock_trim import read_tree, verify
 from hold_eco import check_eco
 from tie_groups import check_groups, check_spacers
@@ -14,8 +15,11 @@ from tie_groups import check_groups, check_spacers
 def check_clock_buffers(run):
     """Independently reconstruct the allowed trim from the post-hold netlist."""
     original, = run.glob("*-project-routepruned/*.nl.v")
+    trimmed, = run.glob("*-project-routeclocks/*.nl.v")
     final, = (run / "final/nl").glob("*.nl.v")
-    sizes = verify(read_tree(original.read_text()), read_tree(final.read_text()))
+    tree = read_tree(trimmed.read_text())
+    verify(read_tree(original.read_text()), tree)
+    sizes = verify_regroup(tree, read_tree(final.read_text()))
     physical = inventory(run)["total"]
     for drive in (1, 2, 8):
         if physical[f"x{drive}"] != sizes[f"buf_{drive}"]:

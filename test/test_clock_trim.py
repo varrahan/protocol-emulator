@@ -2,7 +2,71 @@
 """Exercise the clock ECO without needing a PDK or an OpenROAD checkpoint."""
 import pytest
 
-from scripts.clock_trim import plan, read_tree, verify
+from scripts.clock_trim import plan, read_tree, verify, write_actions
+from scripts.clock_groups import regroup, verify_regroup
+
+
+def compact_tree():
+    tree = {f"lane{i}.packet_gate": ("lgcp_1", "PIN", None) for i in range(2)}
+    for i in range(4):
+        tree[f"parent{i}"] = ("buf_1", "PIN", None)
+    for i in range(8):
+        tree[f"leaf{i}"] = ("buf_1", f"parent{i//2}", None)
+        for j in range(4):
+            tree[f"sync{i}_{j}"] = ("dfrbpq_1", f"leaf{i}", f"sync[{4*i+j}]")
+
+    for gate in ("seed", "poly", "residue", "bytes"):
+        tree[f"lane1.stream.{gate}_gate"] = ("lgcp_1", "crc" if gate == "seed" else "byte", None)
+    tree["crc"] = ("buf_2", "lane1.packet_gate", None)
+    tree["byte"] = ("buf_2", "lane1.packet_gate", None)
+    tree["lane0.stream.bytes_gate"] = ("lgcp_1", "lane0.packet_gate", None)
+    parent = "lane1.packet_gate"
+    for i in range(16):
+        tree[f"delaybuf_{i}"] = ("buf_2", parent, None)
+        parent = f"delaybuf_{i}"
+    tree["gate"] = ("lgcp_1", parent, None)
+    for i, (lane, fields) in enumerate((
+        (0, "state[2] ticks[2] ticks[3]"), (0, "ticks[0]"),
+        (1, "ticks[7] ticks[3] ticks[4] ticks[5]"), (1, "ticks[0] level problem[0]"),
+        (1, "queued state[2] state[4]"), (1, "state[0]"),
+        (0, "literal[8] literal[26]"), (0, "literal[16]"),
+    )):
+        domain = "lane0.stream.bytes_gate" if i >= 6 else f"lane{lane}.packet_gate"
+        tree[f"tap{i}"] = ("buf_1", domain, None)
+        for field in fields.split():
+            q = f"lane{lane}.stream.{field}"
+            tree[q] = ("dfrbpq_1", f"tap{i}", q)
+    return tree
+
+
+def test_local_clock_groups(tmp_path):
+    tree = compact_tree()
+    moves, cuts, small, final = regroup(tree)
+    assert (len(moves), len(cuts), len(small)) == (12, 8, 16)
+    assert final["sync1_2"][1] == "parent0"
+    assert final["lane1.stream.ticks[4]"][1] == "tap3"
+    assert final["lane1.stream.poly_gate"][1] == "crc"
+    assert final["lane0.stream.literal[26]"][1] == "tap7"
+    assert final["crc"][0] == "buf_2" and "leaf0" not in final
+    verify_regroup(tree, final)
+    with pytest.raises(ValueError, match="Unplanned"):
+        verify_regroup(tree, {**final, "sync1_2": tree["sync1_2"]})
+    write_actions(tmp_path, small, leaves=cuts, moves=moves)
+    assert (tmp_path / "leaves.txt").read_text().split() == cuts
+    write_actions(tmp_path, [])
+    assert not (tmp_path / "connect.txt").read_text() and not (tmp_path / "leaves.txt").read_text()
+
+
+@pytest.mark.parametrize("name,change,reason", [
+    ("tap3", ("buf_1", "lane0.packet_gate", None), "packet clock"),
+    ("tap7", ("buf_1", "lane0.packet_gate", None), "packet clock"),
+    ("tap2", ("buf_1", "tap2", None), "Clock loop"),
+    ("extra", ("inv_1", "leaf3", None), "synchronizer"),
+    ("extra", ("buf_2", "delaybuf_6", None), "balancing"),
+])
+def test_reject_changed_clock_topology(name, change, reason):
+    with pytest.raises(ValueError, match=reason):
+        regroup({**compact_tree(), name: change})
 
 
 def example():
