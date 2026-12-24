@@ -69,6 +69,7 @@
       "+Project.RoutePruned": "Project.TrimClocks",
       "+Project.TrimClocks": "Project.RouteClocks",
       "+Project.RouteClocks": "Project.ExportPowerPins",
+      "OpenROAD.FillInsertion": "Project.LocalFill",
       "+OpenROAD.ResizerTimingPostGRT": "Project.SizeSramDrivers"
     }
   },

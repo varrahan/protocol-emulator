@@ -8,7 +8,7 @@ from scripts.hold_eco import check_selection, clock_route, write_patches
 from scripts.hold_eco import check_padding, check_setup_drivers
 from scripts.select_holds import output_drivers, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
-from scripts.tie_groups import check_groups, clusters, write_groups
+from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
 
 
 def test_tie_distance_and_fanout():
@@ -33,6 +33,15 @@ def test_tie_connectivity(tmp_path):
     path = tmp_path / "tie_groups.txt"
     write_groups(layout, path)
     assert path.read_text() == "a t1 n1 b t2 n2\n"
+    assert freed_sites(layout) == [(10000, 0, "N")]
+    placed = tmp_path / "filled.def"
+    spacer = "    - RESET_GAP_1 sg13cmos5l_fill_2 + SOURCE DIST + PLACED ( 10480 0 ) N ;"
+    placed.write_text(spacer)
+    check_spacers(layout, placed)
+    for bad in (spacer.replace("10480", "10000"), spacer.replace("fill_2", "decap_4"), ""):
+        placed.write_text(bad)
+        with pytest.raises(ValueError, match="Incorrect passive filler"):
+            check_spacers(layout, placed)
     kept = (" sg13cmos5l_tiehi t1 (.L_HI(n1));\n"
             " sg13cmos5l_dfrbpq_1 a (.RESET_B(n1), .D(data));\n")
     initial = kept + (" sg13cmos5l_tiehi t2 (.L_HI(n2));\n"

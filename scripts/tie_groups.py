@@ -68,6 +68,26 @@ def write_groups(layout, path):
             print(owner, *resets[owner], *(v for reg in loads for v in (reg, *resets[reg])), file=out)
 
 
+def freed_sites(layout):
+    """Recover only the sites that lost a private reset driver."""
+    resets, groups = plan(layout)
+    removed = sorted(resets[r][0] for _, regs in groups for r in regs)
+    positions = {name: (int(x), int(y), side) for name, x, y, side in re.findall(
+        r"^    - (\S+) sg13cmos5l_tiehi .*?\+ PLACED \( (\d+) (\d+) \) (N|FS) ;",
+        layout.read_text(), re.M)}
+    return [positions[name] for name in removed]
+
+
+def check_spacers(layout, final):
+    expected = {(x + 480, y, side) for x, y, side in freed_sites(layout)}
+    placed = [(int(x), int(y), side) for x, y, side in re.findall(
+        r"^    - RESET_GAP_\d+ sg13cmos5l_fill_2 .*?\+ PLACED \( (\d+) (\d+) \) (N|FS) ;",
+        final.read_text(), re.M)]
+    if not expected or len(placed) != len(expected) or set(placed) != expected:
+        raise ValueError("Incorrect passive filler on a reclaimed reset site")
+    print(f"Verified {len(placed)} passive reset spacers")
+
+
 def connections(text):
     ties = dict(re.findall(r"^ sg13cmos5l_tiehi (\S+)\s+\(\.L_HI\((\S+)\)\);", text, re.M))
     flops = {}

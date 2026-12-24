@@ -4,12 +4,12 @@ from pathlib import Path
 
 from librelane.state import DesignFormat
 from librelane.steps import Step
-from librelane.steps.openroad import DetailedRouting, OpenROADStep, RCX
+from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
 
 from scripts.clock_trim import write_plan
 from scripts.hold_eco import clock_route, write_patches
 from scripts.select_holds import select
-from scripts.tie_groups import write_groups
+from scripts.tie_groups import freed_sites, write_groups
 
 
 @Step.factory.register()
@@ -79,3 +79,20 @@ class TrimClocks(OpenROADStep):
 class RouteClocks(RoutePruned):
     id = "Project.RouteClocks"
     name = "Route Trimmed Clock Nets"
+
+
+@Step.factory.register()
+class LocalFill(FillInsertion):
+    id = "Project.LocalFill"
+    name = "Limit Decap Leakage on Reclaimed Reset Sites"
+
+    def run(self, state_in, **kwargs):
+        directory = Path(self.step_dir)
+        first, = directory.parent.glob("*-openroad-detailedrouting/*.def")
+        with (directory / "freed.txt").open("w") as out:
+            for x, y, orient in freed_sites(first):
+                print(x, y, "R0" if orient == "N" else "MX", file=out)
+        return super().run(state_in, **kwargs)
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "local_fill.tcl")

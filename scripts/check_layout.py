@@ -8,7 +8,7 @@ from pathlib import Path
 from clock_inventory import inventory
 from clock_trim import read_tree, verify
 from hold_eco import check_eco
-from tie_groups import check_groups
+from tie_groups import check_groups, check_spacers
 
 
 def check_clock_buffers(run):
@@ -33,6 +33,8 @@ layout, = first.glob("*.def")
 initial, = first.glob("*.nl.v")
 final, = run.glob("final/nl/*.nl.v")
 check_groups(layout, initial.read_text(), final.read_text())
+filled, = run.glob("final/def/*.def")
+check_spacers(layout, filled)
 corners = config["STA_CORNERS"]
 required = {"nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C"}
 if not required.issubset(corners):
