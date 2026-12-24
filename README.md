@@ -8,14 +8,15 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing and power](docs/revision5-hold.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 area, timing and power](docs/revision5-area.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. See the [latest hold and power comparison](docs/revision5-hold.md),
+unchanged. See the [area, timing and power comparison](docs/revision5-area.md),
+the [hold optimization](docs/revision5-hold.md),
 the [setup optimization](docs/revision5-setup.md),
 the [clock tree results](docs/revision5-clocks.md) and the stable
 [Revision 4 baseline](docs/sram-banks.md).
@@ -101,12 +102,17 @@ resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
 share these gates. The four CRC configuration words retain independent
 write clocks. The physical flow uses extracted setup paths to size selected
-SRAM read drivers and one heavily loaded output-enable repeater. It
+SRAM read drivers and two heavily loaded output-enable repeaters. It
 previews the planned data and clock changes, bypasses fourteen balancing
 stages and adds delay on short paths with enough setup slack. The final
 extraction checks a 110 ps hold guard on every timed destination downstream
 of a removed delay cell.
-See the [60 MHz timing and power results](docs/revision5-hold.md),
+To save area, nearby flip-flops share the cells that tie their unused
+asynchronous reset pins high. Each shared tie drives at most four pins.
+The final netlist check verifies every register's reset connection.
+After routing, the fill step centers a passive spacer in each recovered
+gap to limit leakage from extra decoupling cells.
+See the [60 MHz area, timing and power results](docs/revision5-area.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).
 

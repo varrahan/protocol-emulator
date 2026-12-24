@@ -99,11 +99,25 @@ intended clock source. It checks every enable for setup and hold, along
 with minimum clock pulse width and period.
 
 The [setup tests](test_hold_eco.py) check load and slack thresholds on
-SRAM reads, selection of the most heavily loaded ×1 fanout buffer on the
+each SRAM bank's read paths, selection of up to two ×1 fanout buffers on the
 worst typical output-enable path (at least 60 fF), and the final driver
 substitutions. The [clock tree tests](test_clock_trim.py)
 also reject a tap that breaks one of the matched balancing chains.
-See the [routed comparison](../docs/revision5-hold.md).
+See the [routed comparison](../docs/revision5-area.md).
+
+The [reset tie planner](../scripts/tie_groups.py) considers only private
+high ties on inactive register resets. Each retained driver serves at most
+four registers whose placement origins are within 18 µm Manhattan distance
+of its origin. The tests cover the distance boundary, the fanout limit and
+incorrect polarity or connectivity. `make check-layout` reconstructs the
+groups from the first routed DEF and checks all tie-high drivers and
+register reset pins against the final netlist.
+
+After routing, [local fill](../scripts/local_fill.tcl) places a two-site
+passive spacer at the center of each four-site gap left by a removed tie.
+The standard fill pass handles the other sites. The checker compares
+spacer coordinates and orientations with the first DEF and checks the
+final layout for overlaps.
 
 For hold pruning the checker compares the primary clock route, the
 removed and added cell names and the destination list against the
@@ -116,8 +130,9 @@ paths to the same register.
 The flow repeats the clock preview with only the selected removals
 applied. If either clock model gives less than 75 ps of hold, the
 input needs a long delay cell and at least 2.65 ns of projected setup.
-Other inputs below 125 ps in the updated preview need a smaller cell
-and 2.25 ns of projected setup. The flow requires an unshared data net
+Other register inputs below 140 ps and SRAM inputs below 175 ps in the
+updated preview need a smaller cell and 2.25 ns of projected setup.
+The flow requires an unshared data net
 and records the cell type and destination in `padding.csv`. The checker
 matches both against the final DEF.
 
