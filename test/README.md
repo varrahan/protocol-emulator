@@ -98,12 +98,14 @@ storage. It traces all 256 FIFO backing bits,
 intended clock source. It checks every enable for setup and hold, along
 with minimum clock pulse width and period.
 
-The [setup tests](test_hold_eco.py) check load and slack thresholds on
-each SRAM bank's read paths, selection of up to two ×1 fanout buffers on the
-worst typical output-enable path (at least 60 fF), and the final driver
-substitutions. The [clock tree tests](test_clock_trim.py)
-also reject a tap that breaks one of the matched balancing chains.
-See the [routed comparison](../docs/revision5-area.md).
+The [setup tests](test_hold_eco.py) check the thresholds for stronger
+SRAM read drivers and output repeaters. The flow screens every SRAM
+output bit and checks the heaviest typical output-enable and data paths.
+Eligible ×1 fanout repeaters on those outputs need at least 52 fF of load.
+The routed audit checks that each isolated enable or antenna branch
+retains its original driver and loads. The [clock tree tests](test_clock_trim.py)
+cover the two-row floorplan and reject taps inside the serial runs.
+See the [6 × 4 comparison](../docs/revision5-tile.md).
 
 The [reset tie planner](../scripts/tie_groups.py) considers only private
 high ties on inactive register resets. Each retained driver serves at most
@@ -114,7 +116,8 @@ groups from the first routed DEF and checks all tie-high drivers and
 register reset pins against the final netlist.
 
 After routing, [local fill](../scripts/local_fill.tcl) places a two-site
-passive spacer at the center of each four-site gap left by a removed tie.
+passive spacer at the center of each four-site gap left by a removed tie
+unless an antenna diode occupies a center site.
 The standard fill pass handles the other sites. The checker compares
 spacer coordinates and orientations with the first DEF and checks the
 final layout for overlaps.
@@ -124,17 +127,19 @@ removed and added cell names and the destination list against the
 selection report. It requires disjoint downstream pins and at least
 110 ps in the individual and combined data screens. Direct register
 loads also need 10 ps of headroom. A separate preview uses the intended
-SRAM data driver sizes, clock sizes and bypasses. It requires 140 ps, including alternate
+SRAM data driver sizes, clock sizes and bypasses. It requires 170 ps, including alternate
 paths to the same register.
 
 The flow repeats the clock preview with only the selected removals
-applied. If either clock model gives less than 75 ps of hold, the
+applied. If either clock model gives less than 90 ps of hold, the
 input needs a long delay cell and at least 2.65 ns of projected setup.
-Other register inputs below 140 ps and SRAM inputs below 175 ps in the
+For each projected hold threshold crossed below −75, −260 and −460 ps,
+the flow adds one more long delay and requires 0.75 ns of additional setup.
+Other register inputs below 170 ps and SRAM inputs below 210 ps in the
 updated preview need a smaller cell and 2.25 ns of projected setup.
-The flow requires an unshared data net
-and records the cell type and destination in `padding.csv`. The checker
-matches both against the final DEF.
+The flow isolates just the selected sink on a shared net. The checker
+uses `padding.csv` to trace each chain from the destination in the
+final DEF and verify its length and cell types.
 
 For final signoff the checker reads the new extraction without
 screening overrides. It requires at least

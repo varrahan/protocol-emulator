@@ -8,14 +8,15 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 area, timing and power](docs/revision5-area.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 tile, timing and power](docs/revision5-tile.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. See the [area, timing and power comparison](docs/revision5-area.md),
+unchanged. See the [6 × 4 tile comparison](docs/revision5-tile.md),
+the [8 × 4 area optimization](docs/revision5-area.md),
 the [hold optimization](docs/revision5-hold.md),
 the [setup optimization](docs/revision5-setup.md),
 the [clock tree results](docs/revision5-clocks.md) and the stable
@@ -101,18 +102,19 @@ Clock tree synthesis starts with ×2 buffers and a primary driver
 resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
 share these gates. The four CRC configuration words retain independent
-write clocks. The physical flow uses extracted setup paths to size selected
-SRAM read drivers and two heavily loaded output-enable repeaters. It
-previews the planned data and clock changes, bypasses fourteen balancing
-stages and adds delay on short paths with enough setup slack. The final
+write clocks. Three SRAM banks sit along the bottom edge. The fourth sits
+above its lane 1 partner with its pins facing inward. The physical flow
+uses extracted setup paths to size SRAM read and output drivers. It
+previews the data and clock changes, bypasses 40 balancing stages and
+adds delay on short paths with enough setup slack. The final
 extraction checks a 110 ps hold guard on every timed destination downstream
 of a removed delay cell.
 To save area, nearby flip-flops share the cells that tie their unused
 asynchronous reset pins high. Each shared tie drives at most four pins.
 The final netlist check verifies every register's reset connection.
 After routing, the fill step centers a passive spacer in each recovered
-gap to limit leakage from extra decoupling cells.
-See the [60 MHz area, timing and power results](docs/revision5-area.md),
+gap that remains free after antenna repair.
+See the [60 MHz tile, timing and power results](docs/revision5-tile.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).
 
@@ -240,7 +242,7 @@ decoding are outside this example.
 | --- | --- |
 | Shuttle workflow | `ttihp27a` |
 | Process | IHP 130 nm, `ihp-sg13cmos5l` |
-| Allocation | 8 × 4 tiles |
+| Allocation | 6 × 4 tiles (1,289.28 × 710.64 µm) |
 | Top module | `tt_um_varrahan_protocol_emulator` |
 | Target clock | 60 MHz (16.666 ns timing constraint) |
 | Interface | 8 inputs, 8 outputs, 8 bidirectional pins, `clk`, `rst_n`, `ena` |
