@@ -7,7 +7,9 @@ read_current_odb
 set block [ord::get_db_block]
 set master [[ord::get_db] findMaster sg13cmos5l_fill_2]
 set tie [[ord::get_db] findMaster sg13cmos5l_tiehi]
+set diode [[ord::get_db] findMaster sg13cmos5l_antennanp]
 if {[$block getDbUnitsPerMicron] != 1000 || [$master getWidth] != 960 ||
+    [$diode getWidth] != 1440 || [$diode getHeight] != [$master getHeight] ||
     [$tie getWidth] != 1920 || [$tie getHeight] != [$master getHeight]} {
     error "Unexpected reset spacer geometry"
 }

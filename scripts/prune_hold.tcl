@@ -166,6 +166,64 @@ proc repair_sram_drivers {block} {
     return [llength $ports]
 }
 
+# Split the long enable wires near the source. The read-enable branch
+# needs slew headroom, and the execution enable has a weak NAND driver.
+proc split_branch {net pins fraction} {
+    set driver [$net getFirstOutput]
+    if {$driver eq "NULL" || [$net getSigType] ne "SIGNAL" ||
+        [llength [$net getBTerms]] || [$net getWireType] eq "FIXED"} {
+        error "Protected signal [$net getName]"
+    }
+    lassign [$driver getAvgXY] valid x y
+    if {!$valid} {error "Unplaced signal source"}
+    lassign [[lindex $pins 0] getAvgXY] valid u v
+    if {!$valid} {error "Unplaced signal load"}
+    set names {}
+    foreach pin $pins {
+        lappend names "[[$pin getInst] getName]/[[$pin getMTerm] getName]"
+    }
+    set loads [get_pins $names]
+    if {[llength $loads] != [llength $pins]} {error "Missing signal load $names"}
+    if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+    set x [expr {round($x + ($u-$x)*$fraction)}]
+    set y [expr {round($y + ($v-$y)*$fraction)}]
+    insert_buffer -buffer_cell sg13cmos5l_buf_2 -load_pins $loads \
+        -buffer_name branchbuf_eco_ -net_name split_signal_ \
+        -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
+    puts "Isolated signal loads $names"
+}
+
+proc split_signals {block} {
+    set count 0
+    foreach {name port fraction} {lane0.sram_hi A_REN 0.35 lane1.exec_gate GATE 0.10} {
+        set pin [[$block findInst $name] findITerm $port]
+        set net [$pin getNet]
+        if {[llength [$net getITerms]] != 2} {error "Shared enable at $name/$port"}
+        split_branch $net [list $pin] $fraction
+        incr count
+    }
+    # A diode can take a fully loaded eight-sink branch over the limit.
+    # Keep it and its local receivers together on the new branch.
+    foreach inst [$block getInsts] {
+        if {[[$inst getMaster] getName] ne "sg13cmos5l_antennanp"} {continue}
+        set diode [$inst findITerm A]
+        set net [$diode getNet]
+        if {[llength [$net getITerms]] <= 9} {continue}
+        lassign [$diode getAvgXY] valid x y
+        if {!$valid} {error "Unplaced antenna diode"}
+        set loads [list $diode]
+        foreach pin [$net getITerms] {
+            if {[$pin getId] == [$diode getId] || [[$pin getMTerm] getIoType] ne "INPUT"} {continue}
+            lassign [$pin getAvgXY] valid u v
+            if {$valid && abs($x-$u)+abs($y-$v) <= 25000} {lappend loads $pin}
+        }
+        if {[llength $loads] < 2 || [llength $loads] > 8} {error "Recheck diode fanout"}
+        split_branch $net $loads 0.55
+        incr count
+    }
+    return $count
+}
+
 # Protect short SRAM and register inputs exposed by extraction, including paths
 # without a delay cell. Allow for additional skew on the resized clock
 # branches. Protect inputs close to the limit in either delay model.
@@ -214,10 +272,10 @@ proc protect_inputs {block} {
         # Keep the long delay for near-zero margins in either clock model.
         # For the extra hold reserve, use the smaller cell only when the
         # final clock preview still needs it. Budget its slow-corner cost.
-        if {$min_hold($pin) < 0.075} {
+        if {$min_hold($pin) < 0.090} {
             set delay sg13cmos5l_dlygate4sd3_1
             set required 2.65
-        } elseif {$trim_hold($pin) < ($memory ? 0.175 : 0.140)} {
+        } elseif {$trim_hold($pin) < ($memory ? 0.210 : 0.170)} {
             set delay sg13cmos5l_dlygate4sd1_1
             set required 2.25
         } else {
@@ -226,7 +284,7 @@ proc protect_inputs {block} {
         if {$trim_setup($pin) < $required} {error "Insufficient projected setup for $delay at $pin"}
         set input [$reg findITerm $term]
         set net [$input getNet]
-        if {$min_setup($pin) < 1.0 || [llength [$net getITerms]] != 2 ||
+        if {$min_setup($pin) < 1.0 || [llength [$net getITerms]] < 2 ||
             [llength [$net getBTerms]] || [$net getSigType] ne "SIGNAL"} {
             error "Recheck timing or fanout before padding $pin"
         }
@@ -243,15 +301,27 @@ proc protect_inputs {block} {
         }
         puts "Padding $pin with $delay, projected hold $trim_hold($pin) ns, setup $trim_setup($pin) ns"
         puts $pads "$pin,$delay,$min_hold($pin),$trim_hold($pin),$trim_setup($pin)"
-        insert_buffer -buffer_cell $delay -net $signal \
-            -buffer_name hold_guard_ -net_name guarded_data_ \
-            -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
-        incr count
+        # Split only this load, even on a shared data net. The shortest
+        # synchronizer crossings need extra stages after clock trimming.
+        set stages 1
+        foreach threshold {-0.075 -0.260 -0.460} {
+            if {$trim_hold($pin) < $threshold} {incr stages}
+        }
+        if {$stages > 1 && $trim_setup($pin) < 2.65 + ($stages-1)*0.75} {
+            error "Insufficient setup for $stages delays at $pin"
+        }
+        for {set i 0} {$i < $stages} {incr i} {
+            insert_buffer -buffer_cell $delay -load_pins [get_pins $pin] \
+                -buffer_name hold_guard_ -net_name guarded_data_ \
+                -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
+            incr count
+        }
     }
 
     close $pads
     set f [open [file join $dir added.txt] w]
     set drivers [repair_sram_drivers $block]
+    incr drivers [split_signals $block]
     set resized [size_setup_paths $block]
     if {$count || $drivers || [llength $resized]} {
         # Only new or resized cells may move. Existing routes terminate at
@@ -263,7 +333,7 @@ proc protect_inputs {block} {
             if {[string match hold_guard_* [$inst getName]]} {
                 puts $f [$inst getName]
                 incr added
-            } elseif {[regexp {^(clkbuf_sram_|readbuf_eco_)} [$inst getName]]} {
+            } elseif {[regexp {^(clkbuf_sram_|readbuf_eco_|branchbuf_eco_)} [$inst getName]]} {
                 incr isolated
             } elseif {[$inst getPlacementStatus] eq "PLACED" && [$inst getName] ni $resized} {
                 lappend fixed $inst

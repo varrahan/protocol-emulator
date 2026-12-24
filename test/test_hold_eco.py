@@ -35,6 +35,12 @@ def test_tie_connectivity(tmp_path):
     assert path.read_text() == "a t1 n1 b t2 n2\n"
     assert freed_sites(layout) == [(10000, 0, "N")]
     placed = tmp_path / "filled.def"
+    diode = "    - ANTENNA_1 sg13cmos5l_antennanp + PLACED ( {} 0 ) FS ;"
+    for x in (9520, 10480, 10960):
+        placed.write_text(diode.format(x))
+        assert freed_sites(layout, placed) == []
+    placed.write_text(diode.format(11440))
+    assert freed_sites(layout, placed) == freed_sites(layout)
     spacer = "    - RESET_GAP_1 sg13cmos5l_fill_2 + SOURCE DIST + PLACED ( 10480 0 ) N ;"
     placed.write_text(spacer)
     check_spacers(layout, placed)
@@ -64,15 +70,15 @@ def test_local_hold_padding():
     - d ( reg D ) ( hold_guard_1 X ) + USE SIGNAL
     - a ( hold_guard_2 X ) ( lane0.sram_lo A_DIN[1] ) + USE SIGNAL
 """
-    a = dict(pin="reg/D", master=short, min_hold_ns=".075", trim_hold_ns=".124", trim_setup_ns="2.25")
+    a = dict(pin="reg/D", master=short, min_hold_ns=".090", trim_hold_ns=".124", trim_setup_ns="2.25")
     b = dict(pin="lane0.sram_lo/A_DIN[1]", master=long, min_hold_ns=".074",
              trim_hold_ns=".080", trim_setup_ns="2.65")
     check_padding([a, b], nets, guards)
-    ram = dict(b, master=short, min_hold_ns=".100", trim_hold_ns=".174")
+    ram = dict(b, master=short, min_hold_ns=".100", trim_hold_ns=".209")
     check_padding([a, ram], nets, dict(guards, hold_guard_2=short))
     with pytest.raises(ValueError, match="Invalid projected"):
-        check_padding([a, dict(ram, trim_hold_ns=".175")], nets, guards)
-    for change in (dict(trim_hold_ns=".140"), dict(trim_setup_ns="2.24"),
+        check_padding([a, dict(ram, trim_hold_ns=".210")], nets, dict(guards, hold_guard_2=short))
+    for change in (dict(trim_hold_ns=".170"), dict(trim_setup_ns="2.24"),
                    dict(trim_hold_ns="nan"), dict(master=long)):
         with pytest.raises(ValueError, match="Invalid projected"):
             check_padding([{**a, **change}, b], nets, guards)
@@ -82,11 +88,60 @@ def test_local_hold_padding():
         check_padding([a, b], nets.replace("hold_guard_1", "missing"), guards)
 
 
+def test_signal_branch_audit():
+    from scripts.hold_eco import check_branches
+    initial = """    - x ( a X ) ( lane0.sram_hi A_REN ) + USE SIGNAL ;
+    - y ( b Y ) ( lane1.exec_gate GATE ) + USE SIGNAL ;
+    - z ( c X ) ( ANTENNA_1 A ) ( d A ) ( e B ) + USE SIGNAL ;
+"""
+    routed = """    - x ( a X ) ( buf0 A ) + USE SIGNAL ;
+    - y ( b Y ) ( buf1 A ) + USE SIGNAL ;
+    - z ( c X ) ( buf2 A ) ( e B ) + USE SIGNAL ;
+    - n0 ( buf0 X ) ( lane0.sram_hi A_REN ) + USE SIGNAL ;
+    - n1 ( buf1 X ) ( lane1.exec_gate GATE ) + USE SIGNAL ;
+    - n2 ( buf2 X ) ( ANTENNA_1 A ) ( d A ) + USE SIGNAL ;
+"""
+    added = {"buf0", "buf1", "buf2"}
+    check_branches(initial, routed, added)
+    with pytest.raises(ValueError, match="Changed signal loads"):
+        check_branches(initial, routed.replace("d A", "g A"), added)
+    with pytest.raises(ValueError, match="Missing enable"):
+        check_branches(initial, routed, {"buf2"})
+
+
+def test_two_stage_hold_branch():
+    long = "sg13cmos5l_dlygate4sd3_1"
+    path = dict(pin="ff/D", master=long, min_hold_ns="-.1", trim_hold_ns="-.1", trim_setup_ns="3.4")
+    guards = {"hold_guard_1": long, "hold_guard_2": long}
+    nets = """
+    - out ( hold_guard_2 X ) ( ff D ) + USE SIGNAL
+    - mid ( hold_guard_1 X ) ( hold_guard_2 A ) + USE SIGNAL
+    - src ( other B ) ( driver Y ) ( hold_guard_1 A ) + USE SIGNAL
+"""
+    check_padding([path], nets, guards)
+    deep = dict(path, min_hold_ns="-.27", trim_hold_ns="-.27", trim_setup_ns="4.15")
+    chain = nets.replace("hold_guard_1 A", "hold_guard_0 A") + (
+        "    - ext ( hold_guard_0 X ) ( hold_guard_1 A ) + USE SIGNAL ;\n")
+    check_padding([deep], chain, dict(guards, hold_guard_0=long))
+    fourth = dict(path, min_hold_ns="-.47", trim_hold_ns="-.47", trim_setup_ns="4.90")
+    fourth_net = chain.replace("hold_guard_0 A", "hold_guard_3 A") + (
+        "    - ext2 ( hold_guard_3 X ) ( hold_guard_0 A ) + USE SIGNAL ;\n")
+    check_padding([fourth], fourth_net, dict(guards, hold_guard_0=long, hold_guard_3=long))
+    with pytest.raises(ValueError, match="Invalid projected"):
+        check_padding([dict(deep, trim_setup_ns="4.14")], chain, dict(guards, hold_guard_0=long))
+    with pytest.raises(ValueError, match="Invalid projected"):
+        check_padding([dict(path, trim_setup_ns="3.39")], nets, guards)
+    with pytest.raises(ValueError, match="Incomplete routed"):
+        check_padding([path], nets.replace("hold_guard_2 A", "other A"), guards)
+    with pytest.raises(ValueError, match="Unexpected routed"):
+        check_padding([path], nets, dict(guards, hold_guard_1="sg13cmos5l_dlygate4sd1_1"))
+
+
 def test_sram_setup_selection():
     path = """Startpoint: lane1.sram_lo (clocked by clk)
-   0.070000    0.42    8.9 ^ wire1/X (sg13cmos5l_buf_1)
-   0.040000    0.31    9.2 v logic/Y (sg13cmos5l_inv_1)
-   0.039999    0.27    9.5 ^ local/X (sg13cmos5l_buf_1)
+   0.065000    0.42    8.9 ^ wire1/X (sg13cmos5l_buf_1)
+   0.030000    0.31    9.2 v logic/Y (sg13cmos5l_inv_1)
+   0.029999    0.27    9.5 ^ local/X (sg13cmos5l_buf_1)
    0.080000    0.42    9.9 v other/Y (sg13cmos5l_nand4_1)
    0.080000    0.55   10.4 ^ strong/X (sg13cmos5l_buf_2)
                        10.4   data arrival time
@@ -97,9 +152,8 @@ def test_sram_setup_selection():
         return setup_drivers("SETUP_BEGIN\n" + path.format(slack) + "SETUP_END")
 
     assert select(0.9) == {"wire1": ("buf", 4), "logic": ("inv", 2)}
-    assert select(1.2) == {"wire1": ("buf", 4)}
-    assert select(1.8) == {"wire1": ("buf", 4)}
-    assert select(1.9) == {}
+    assert select(2.149) == select(0.9)
+    assert select(2.15) == {}
     with pytest.raises(ValueError, match="Missing SRAM"):
         setup_drivers(path.format(1.0))
 
@@ -112,9 +166,16 @@ Endpoint: uio_oe[6] (output port clocked by clk)
    0.067000 0.3 3.0 v fanout2/X (sg13cmos5l_buf_1)
    0.080000 0.3 4.0 v fanout3/X (sg13cmos5l_buf_2)
    0.090000 0.2 5.0 ^ wire4/X (sg13cmos5l_buf_1)
-OUTPUT_END"""
-    assert output_drivers(report) == {"fanout2": ("buf", 2), "fanout1": ("buf", 2)}
-    assert output_drivers(report.replace("0.06", "0.05")) == {}
+OUTPUT_END
+DATA_BEGIN
+Startpoint: other
+Endpoint: uio_out[4] (output port clocked by clk)
+   0.052000 0.2 2.0 ^ fanout5/X (sg13cmos5l_buf_1)
+   0.051999 0.2 2.0 ^ fanout6/X (sg13cmos5l_buf_1)
+DATA_END"""
+    assert output_drivers(report) == {f"fanout{i}": ("buf", 2) for i in (1, 2, 5)}
+    with pytest.raises(ValueError, match="Missing output data"):
+        output_drivers(report.replace("DATA_END", ""))
     with pytest.raises(ValueError, match="Missing output"):
         output_drivers(report.replace("uio_oe", "uio_out"))
 
@@ -281,7 +342,7 @@ def test_audit_hold_reports(tmp_path):
     scores = tmp_path / "selection.csv"
     pins.write_text("cell,destination\nhold1,a/D\nhold2,b/D\n")
     scores.write_text("cell,single_ns,joint_ns,projected_ns,confirmed_ns,remove\n"
-                      "hold1,0.125,0.110,0.140,0.110,1\nhold2,0.120,0.117,0.146,0.117,1\n")
+                      "hold1,0.125,0.110,0.170,0.110,1\nhold2,0.120,0.117,0.176,0.117,1\n")
     removed = {"hold1", "hold2"}
     check_selection(tmp_path, removed)
     with pytest.raises(ValueError, match="disagree"):
@@ -291,7 +352,7 @@ def test_audit_hold_reports(tmp_path):
         check_selection(tmp_path, removed)
     pins.write_text("cell,destination\nhold1,a/D\nhold2,b/D\n")
     original = scores.read_text()
-    scores.write_text(original.replace("0.140", "0.139"))
+    scores.write_text(original.replace("0.170", "0.169"))
     with pytest.raises(ValueError, match="Trimmed-clock screen"):
         check_selection(tmp_path, removed)
     scores.write_text(original.replace("0.110,1", "0.109,1"))

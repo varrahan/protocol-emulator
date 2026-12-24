@@ -100,32 +100,34 @@ def setup_drivers(report):
         if not match or not re.match(r"lane[01]\.sram_(?:lo|hi)\s", path):
             raise ValueError("Incomplete SRAM setup report")
         slack = float(match[1])
-        if slack >= 1.9:
+        if slack >= 2.15:
             continue
-        # OpenSTA reports capacitance in pF. Reserve x4 for loads of
-        # 70 fF or more. On paths under 1.2 ns also repair 40–70 fF.
+        # OpenSTA reports pF. Reserve x4 for at least 65 fF. Protect
+        # shorter branches on these paths down to 30 fF with x2.
         for cap, name, kind in re.findall(
                 r"^ +([\d.]+) +[\d.]+ +[\d.]+ [v^] (\w+)/[XY] \(sg13cmos5l_(buf|inv)_1\)",
                 path.split("data arrival time")[0], re.M):
-            if float(cap) >= 0.070:
+            if float(cap) >= 0.065:
                 result[name] = kind, 4
-            elif slack < 1.2 and float(cap) >= 0.040:
+            elif float(cap) >= 0.030:
                 result.setdefault(name, (kind, 2))
     return result
 
 
 def output_drivers(report):
-    """Protect the two heaviest internal branches on the worst output enable."""
+    """Protect loaded repeaters on the worst enable and data output paths."""
     path, end, _ = report.partition("OUTPUT_BEGIN\n")[2].partition("OUTPUT_END")
     if not end or not re.search(r"^Endpoint: uio_oe\[\d+\] ", path, re.M):
         raise ValueError("Missing output enable setup path")
     # OpenSTA reports pF. Restrict this to fanout repeaters, leaving
     # the clock tree, final port drivers and point-to-point wires alone.
+    data, end, _ = report.partition("DATA_BEGIN\n")[2].partition("DATA_END")
+    if not end or not re.search(r"^Endpoint: uio_out\[\d+\] ", data, re.M):
+        raise ValueError("Missing output data setup path")
     loads = [(float(cap), name) for cap, name in re.findall(
         r"^ +([\d.]+) +[\d.]+ +[\d.]+ [v^] (fanout\d+)/X \(sg13cmos5l_buf_1\)",
-        path.split("data arrival time")[0], re.M)]
-    return {name: ("buf", 2) for cap, name in sorted(loads, reverse=True)[:2]
-            if cap >= 0.060}
+        path + data, re.M)]
+    return {name: ("buf", 2) for cap, name in loads if cap >= 0.052}
 
 
 def mask(path, names, bypass=()):
@@ -267,7 +269,7 @@ def select(out, corners, libs, memory, nl, spef, layout):
     if not keep:
         raise ValueError("No hold candidates passed the combined screen")
     projected, _ = evaluate("trim", keep)
-    # Allow 30 ps for parasitic and slew differences when routing the
+    # Allow 60 ps for parasitic and slew differences when routing the
     # combined clock and data changes. Retain one removal per destination.
     keep = {n for n in keep if projected[n] >= PREVIEW_NS}
     if not keep:

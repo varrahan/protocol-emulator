@@ -68,18 +68,27 @@ def write_groups(layout, path):
             print(owner, *resets[owner], *(v for reg in loads for v in (reg, *resets[reg])), file=out)
 
 
-def freed_sites(layout):
-    """Recover only the sites that lost a private reset driver."""
+def freed_sites(layout, routed=None):
+    """Find reclaimed reset gaps whose two center sites are still free."""
     resets, groups = plan(layout)
     removed = sorted(resets[r][0] for _, regs in groups for r in regs)
     positions = {name: (int(x), int(y), side) for name, x, y, side in re.findall(
         r"^    - (\S+) sg13cmos5l_tiehi .*?\+ PLACED \( (\d+) (\d+) \) (N|FS) ;",
         layout.read_text(), re.M)}
-    return [positions[name] for name in removed]
+    # Antenna repair follows tie sharing. A diode spans three 480 nm
+    # sites in this library and may reclaim part of a former tie cell.
+    occupied = set()
+    if routed is not None:
+        for x, y in re.findall(
+                r"^    - \S+ sg13cmos5l_antennanp .*?\+ (?:PLACED|FIXED) \( (\d+) (\d+) \)",
+                routed.read_text(), re.M):
+            occupied.update((int(x) + dx, int(y)) for dx in (0, 480, 960))
+    return [(x, y, side) for x, y, side in (positions[name] for name in removed)
+            if (x + 480, y) not in occupied and (x + 960, y) not in occupied]
 
 
 def check_spacers(layout, final):
-    expected = {(x + 480, y, side) for x, y, side in freed_sites(layout)}
+    expected = {(x + 480, y, side) for x, y, side in freed_sites(layout, final)}
     placed = [(int(x), int(y), side) for x, y, side in re.findall(
         r"^    - RESET_GAP_\d+ sg13cmos5l_fill_2 .*?\+ PLACED \( (\d+) (\d+) \) (N|FS) ;",
         final.read_text(), re.M)]

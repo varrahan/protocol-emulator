@@ -90,7 +90,7 @@ class LocalFill(FillInsertion):
         directory = Path(self.step_dir)
         first, = directory.parent.glob("*-openroad-detailedrouting/*.def")
         with (directory / "freed.txt").open("w") as out:
-            for x, y, orient in freed_sites(first):
+            for x, y, orient in freed_sites(first, Path(state_in[DesignFormat.DEF])):
                 print(x, y, "R0" if orient == "N" else "MX", file=out)
         return super().run(state_in, **kwargs)
 

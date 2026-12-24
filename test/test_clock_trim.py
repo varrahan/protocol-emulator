@@ -132,6 +132,53 @@ def test_gated_interface_tree():
             check_interface_clocks({**flops, q: gate}, parents)
 
 
+def test_compact_shared_branches():
+    tree = {k: v for k, v in example().items()
+            if not k.startswith(("delaybuf_1_", "clkbuf_regs_1"))}
+
+    def run(name, parent, count, gate):
+        for index in range(count):
+            driver = f"delaybuf_{name}_{index}"
+            tree[driver] = ("buf_2", parent, None)
+            parent = driver
+        tree[gate] = ("lgcp_1", parent, None)
+        return parent
+
+    for i in range(12, 21):
+        tree[f"delaybuf_0_{i}"] = ("buf_2", f"delaybuf_0_{i-1}", None)
+    tree["clkbuf_regs_0"] = ("buf_2", "delaybuf_0_20", None)
+    tree["clkbuf_shared"] = ("buf_2", "core_gate", None)
+    run("left", "clkbuf_shared", 10, "lane0.context_gate")
+    run("right", "clkbuf_shared", 10, "lane1.exec_gate")
+    run("timing", "clkbuf_shared", 3, "lane0.timing_gate")
+    tree["delaybuf_upper_0"] = ("buf_2", "clkbuf_shared", None)
+    tree["delaybuf_upper_1"] = ("buf_2", "delaybuf_upper_0", None)
+    tree["clkbuf_upper"] = ("buf_2", "delaybuf_upper_1", None)
+    tree["lane1.context_gate"] = ("lgcp_1", "clkbuf_upper", None)
+    for side in ("hi", "lo"):
+        tap = run(f"tap_{side}", "clkbuf_shared", 1, f"gate_{side}")
+        run(side, tap, 2, f"lane1.sram_{side}_gate")
+    packet = run("packet", "clkbuf_shared", 3, "lane0.packet_gate")
+    fifo = run("fifo", packet, 8, "lane0.txq.store_gate")
+    run("tail", fifo, 1, "interface_gate")
+    tap = run("tap", "clkbuf_shared", 1, "lane0.rxq.store_gate")
+    run("memory", tap, 3, "lane0.sram_lo_gate")
+    cuts, small = plan(tree)
+    assert set(cuts) == {
+        f"delaybuf_{branch}_{i}" for branch in ("left", "right") for i in range(1, 9)
+    } | {f"delaybuf_fifo_{i}" for i in range(1, 7)} | {
+        "delaybuf_packet_1", "delaybuf_upper_1", "delaybuf_memory_1", "delaybuf_timing_1",
+        "delaybuf_hi_1", "delaybuf_lo_1",
+        "delaybuf_2_4", "delaybuf_3_4",
+    } | {f"delaybuf_0_{i}" for i in (2, 4, 6, 8, 10, 12, 14, 16, 18, 19)}
+    assert {packet, fifo, tap, "delaybuf_hi_0", "delaybuf_lo_0"}.isdisjoint(cuts)
+    assert {packet, "delaybuf_hi_0", "delaybuf_lo_0"}.isdisjoint(small)
+    assert {"clkbuf_upper", "clkbuf_shared", fifo, tap} <= set(small)
+    for stage in ("delaybuf_fifo_1", "delaybuf_left_2", "delaybuf_memory_0", "delaybuf_hi_0"):
+        with pytest.raises(ValueError, match="matched core"):
+            plan({**tree, "other_gate": ("lgcp_1", stage, None)})
+
+
 def test_parse_clock_nets():
     tree = read_tree(r"""
  sg13cmos5l_buf_8 clkbuf_root (.A(clk), .X(main));

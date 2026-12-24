@@ -10,6 +10,11 @@ import re
 BYPASS_STAGES = {"PIN": (5,), "core_gate": (5, 10),
                  "lane0.packet_gate": (5,), "lane1.packet_gate": (5,)}
 
+# These shared taps have headroom for x1 drive on the two-row layout.
+# Leave the read paths on the far side of the upper bank at x2.
+COMPACT_TAPS = {"lane0.sram_lo_gate", "lane0.sram_hi_gate", "lane0.rxq.store_gate",
+                "lane0.txq.store_gate", "lane0.loader_gate", "lane0.exec_gate", "interface_gate"}
+
 
 def read_tree(netlist):
     """Return {name: (cell, driver, Q)} for the IHP clock network."""
@@ -42,10 +47,13 @@ def read_tree(netlist):
 
 
 def shared_cuts(tree, children):
-    """Advance the four long core branches together and keep every gate tap."""
-    cuts = set()
+    """Return core bypasses, synchronizer indices and the compact-tree flag."""
+    trunks, spines, branches = [], [], {}
     for start, (_, parent, _) in tree.items():
-        if not start.startswith("delaybuf_") or not parent.startswith("clkbuf_"):
+        if not start.startswith("delaybuf_"):
+            continue
+        tapped = parent.startswith("delaybuf_") and len(children[parent]) > 1
+        if not tapped and not parent.startswith("clkbuf_"):
             continue
         source = parent
         seen = set()
@@ -62,16 +70,42 @@ def shared_cuts(tree, children):
             if not nxt.startswith("delaybuf_"):
                 break
             chain.append(nxt)
-        # Match two cuts on each long core run. Advance the shorter
-        # SRAM/timing spine by one more stage to protect the slow read
-        # paths to the context and execution trees. Never cut a tap.
-        if len(chain) >= 6:
-            cuts.update((chain[2], chain[4]))
-        elif len(chain) == 3 and any(n.endswith(".timing_gate") for n in children[chain[-1]]):
-            cuts.add(chain[1])
-    if len(cuts) != 9:
-        raise ValueError("Expected four matched core branches and one timing spine")
-    return cuts
+        sinks = children[chain[-1]]
+        if tapped:
+            for gate in ("lane0.sram_lo_gate", "lane0.txq.store_gate",
+                         "lane1.sram_lo_gate", "lane1.sram_hi_gate"):
+                if gate in sinks:
+                    branches[gate] = chain
+        elif (len(chain) == 2 and len(sinks) == 1 and sinks[0].startswith("clkbuf_")
+              and "lane1.context_gate" in children[sinks[0]]):
+            branches["lane1.context_gate"] = chain
+        elif len(chain) >= 6:
+            trunks.append(chain)
+        elif len(chain) == 3 and any(n.endswith(".timing_gate") for n in sinks):
+            spines.append(chain)
+        elif len(chain) == 3 and "lane0.packet_gate" in sinks:
+            branches["lane0.packet_gate"] = chain
+
+    # Keep the original 8x4 plan. On 6x4 the two long trunks feed
+    # the lanes. Match their advance on the shared FIFO/interface path,
+    # and give both SRAM launch paths one additional stage of lead.
+    if len(trunks) == 4 and len(spines) == 1:
+        cuts = {c[i] for c in trunks for i in (2, 4)} | {spines[0][1]}
+        return cuts, (9, 12), False
+    if (len(spines) == 1 and sorted(map(len, trunks)) == [10, 10]
+            and {g: len(c) for g, c in branches.items()} == {
+                "lane0.packet_gate": 3, "lane0.txq.store_gate": 8, "lane0.sram_lo_gate": 3,
+                "lane1.sram_lo_gate": 2, "lane1.sram_hi_gate": 2, "lane1.context_gate": 2}):
+        # These are entirely serial inside each run. Retain both ends
+        # so no gate tap or external driver is merged into another net.
+        cuts = {stage for c in trunks for stage in c[1:-1]}
+        cuts.update(branches["lane0.txq.store_gate"][1:-1])
+        cuts.update((branches["lane0.packet_gate"][1], branches["lane0.sram_lo_gate"][1],
+                     branches["lane1.sram_lo_gate"][1], branches["lane1.sram_hi_gate"][1]))
+        cuts.add(branches["lane1.context_gate"][1])
+        cuts.add(spines[0][1])
+        return cuts, (2, 6, 8, 10, 12, 14, 16, 18, 19), True
+    raise ValueError("Unexpected matched core branches or timing spine")
 
 
 def plan(tree):
@@ -111,13 +145,15 @@ def plan(tree):
         raise ValueError("Missing register clock chain")
     bypass = {chain[stage-1] for root, chain in chains.items()
               for stage in BYPASS_STAGES[root]}
+    compact = False
     if "interface_gate" in tree:
         # Match the earlier launch from the synchronizers to the earlier
         # capture on both lanes. Screen the combined change before pruning.
-        if len(chains["PIN"]) <= 13:
+        core, sync, compact = shared_cuts(tree, children)
+        if len(chains["PIN"]) <= max(sync) + 1:
             raise ValueError("Short synchronizer balancing chain")
-        bypass.update((chains["PIN"][9], chains["PIN"][12]))
-        bypass.update(shared_cuts(tree, children))
+        bypass.update(chains["PIN"][index] for index in sync)
+        bypass.update(core)
     small = {n for chain in chains.values() for n in chain[1:-1]}
     if "interface_gate" in tree:
         # This tail has a single load, the always-on register-tree buffer.
@@ -134,6 +170,18 @@ def plan(tree):
             seen.add(source)
             source = tree[source][1]
         loads = children[name]
+        if compact and source == "core_gate":
+            if (parent == "core_gate" or COMPACT_TAPS.intersection(loads) or
+                    (name.startswith("delaybuf_") and any(n.startswith("clkbuf_") for n in loads)) or
+                    (name.startswith("clkbuf_") and all(n.startswith("clkbuf_") for n in loads))):
+                small.add(name)
+        # The two context trees switch on almost every active cycle.
+        # Keep the packet launch branches and primary driver at full drive.
+        if compact and (source in ("lane0.context_gate", "lane1.context_gate") or
+                        (source == "core_gate" and name.startswith("clkbuf_") and
+                         parent.startswith("delaybuf_") and
+                         not any(g.endswith(".packet_gate") for g in loads))):
+            small.add(name)
         if name.startswith("delaybuf_"):
             # Include the head of a series run, but never a tap or a
             # driver connected directly to a gate or memory clock pin.
@@ -144,8 +192,10 @@ def plan(tree):
             continue
         if parent == "PIN":
             continue
-        # Only the always-on and shared register trees get smaller
-        # internal buffers. Keep the branches driving the ICGs at x2.
+        if (compact and parent.startswith("clkbuf_") and source not in ("PIN", "core_gate")
+                and all(n.startswith("clkbuf_") for n in loads)):
+            small.add(name)
+        # The always-on and older shared register trees have low fanout.
         if source == "PIN" and len(loads) <= 4:
             small.add(name)
         if source == "core_gate" and "_regs" in name and len(loads) <= 4:
@@ -158,6 +208,10 @@ def plan(tree):
         # Count dummy loads. Never apply this leaf rule to a gate or SRAM.
         if len(loads) <= 7:
             small.add(name)
+    # Keep x2 drive at a new terminal after bypassing a bank clock stage.
+    for name in bypass:
+        if any(n.endswith("_gate") for n in children[name]):
+            small.discard(tree[name][1])
     small -= bypass
     return sorted(bypass), sorted(small)
 
@@ -175,7 +229,7 @@ def verify(before, after):
     for name in bypass:
         del expected[name]
     for name, (cell, driver, q) in expected.items():
-        if driver in bypass:
+        while driver in bypass:
             driver = before[driver][1]
         expected[name] = ("buf_1" if name in small else cell, driver, q)
     if expected != after:

@@ -7,7 +7,7 @@ import re
 
 GUARD_NS = 0.110
 # Keep additional margin for estimating a post-trim layout on pre-trim RC.
-PREVIEW_NS = GUARD_NS + 0.030
+PREVIEW_NS = GUARD_NS + 0.060
 
 
 def primary_net(path):
@@ -87,13 +87,43 @@ def check_setup_drivers(step, initial, final):
             raise ValueError(f"Invalid setup substitution at {name}")
         expected[name] = f"{kind}_{size}"
     actual = drivers(final)
-    # The independent SRAM electrical repair may add read isolators.
+    # The independent electrical repairs use x2 isolators. Check the
+    # exact signal loads of the new branches separately in the final DEF.
     for name in actual.keys() - expected.keys():
-        if name.startswith("readbuf_eco_") and actual[name] == "buf_2":
+        if name.startswith(("readbuf_eco_", "branchbuf_eco_")) and actual[name] == "buf_2":
             expected[name] = actual[name]
     if actual != expected:
         raise ValueError("Unexpected signal buffer or inverter changes")
     print(f"Verified {len(changes)} setup driver substitutions")
+
+
+def check_branches(initial, final, added):
+    """Verify the split nets preserve the original driver and every load."""
+    def signals(text):
+        return {net: set(re.findall(r"\( (\S+) (\S+) \)", pins))
+                for net, pins in re.findall(r"^    - (\S+) ([^;]+?)\+ USE SIGNAL", text, re.M)}
+
+    original = signals(initial)
+    routed = signals(final)
+    connections = {(inst, port): net for net, pins in routed.items()
+                   for inst, port in pins if inst in added}
+    required = {("lane0.sram_hi", "A_REN"), ("lane1.exec_gate", "GATE")}
+    for name in added:
+        src = connections.get((name, "A"))
+        dst = connections.get((name, "X"))
+        if src not in original or dst not in routed or src == dst:
+            raise ValueError(f"Missing signal branch at {name}")
+        loads = routed[dst] - {(name, "X")}
+        restored = (routed[src] - {(name, "A")}) | loads
+        if restored != original[src] or not 1 <= len(loads) <= 8:
+            raise ValueError(f"Changed signal loads at {name}")
+        if len(loads) == 1 and loads <= required:
+            required -= loads
+        elif len(loads) < 2 or not any(inst.startswith("ANTENNA_") for inst, _ in loads):
+            raise ValueError(f"Unexpected signal branch at {name}")
+    if required:
+        raise ValueError("Missing enable isolation")
+    print(f"Verified {len(added)} isolated signal branches")
 
 
 def check_padding(plan, nets, guards):
@@ -103,16 +133,20 @@ def check_padding(plan, nets, guards):
         pin = row["pin"]
         hold, trimmed, setup = (float(row[k]) for k in
                                 ("min_hold_ns", "trim_hold_ns", "trim_setup_ns"))
-        long = hold < 0.075
-        limit = 0.175 if ".sram_" in pin else 0.140
+        long = hold < 0.090
+        stages = 1 + sum(trimmed < threshold for threshold in (-0.075, -0.260, -0.460))
+        required = 2.65 + (stages - 1) * 0.75 if long else 2.25
+        limit = 0.210 if ".sram_" in pin else 0.170
         master = "sg13cmos5l_dlygate4sd3_1" if long else "sg13cmos5l_dlygate4sd1_1"
         if (pin in expected or row["master"] != master or
                 not all(map(math.isfinite, (hold, trimmed, setup))) or
-                (not long and trimmed >= limit) or setup < (2.65 if long else 2.25)):
+                (not long and trimmed >= limit) or (stages > 1 and not long) or setup < required):
             raise ValueError(f"Invalid projected delay at {pin}")
-        expected[pin] = master
+        expected[pin] = (master, stages)
 
-    seen = set()
+    # Index each delay by its sole sink. Walk back from the protected
+    # pin to verify both the length and the cell types on each branch.
+    upstream = {}
     for net in nets.split("\n    - "):
         header = net.split("+", 1)[0]
         if "hold_guard_" not in header:
@@ -123,11 +157,21 @@ def check_padding(plan, nets, guards):
                 continue
             sinks = [f"{inst}/{port}" for inst, port in pins
                      if inst != name and not inst.startswith("ANTENNA_")]
-            if (name in seen or len(sinks) != 1 or
-                    expected.pop(sinks[0], None) != guards[name]):
+            if len(sinks) != 1 or sinks[0] in upstream:
+                raise ValueError(f"Unexpected routed delay at {name}")
+            upstream[sinks[0]] = name
+    seen = set()
+    for pin, (master, stages) in expected.items():
+        sink = pin
+        for _ in range(stages):
+            name = upstream.pop(sink, None)
+            if name is None:
+                raise ValueError(f"Incomplete routed delay coverage at {pin}")
+            if name in seen or guards[name] != master:
                 raise ValueError(f"Unexpected routed delay at {name}")
             seen.add(name)
-    if expected or seen != guards.keys():
+            sink = name + "/A"
+    if upstream or seen != guards.keys():
         raise ValueError("Incomplete routed delay coverage")
     print(f"Verified {len(seen)} delay cells and their destination pins")
 
@@ -151,6 +195,9 @@ def check_eco(run):
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")
     nets = final.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+    initial = first.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+    branches = set(re.findall(r"\bsg13cmos5l_buf_2\s+(branchbuf_eco_\d+)\s+\(", result.read_text()))
+    check_branches(initial, nets, branches)
     with (step / "padding.csv").open() as f:
         check_padding(csv.DictReader(f), nets, {name: cells[name] for name in added})
     check_selection(step, before - after)

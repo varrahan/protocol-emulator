@@ -34,6 +34,12 @@ report_worst_slack -min -digits 6
 if {[info exists ::env(HOLD_DESTINATIONS)]} {
     if {[info exists ::env(SRAM_SETUP)]} {
         puts "SETUP_BEGIN"
+        # Include every read bit. Several bits can share one endpoint
+        # but have very different wire loads on the two memory rows.
+        foreach bit [get_pins *sram_*/A_DOUT*] {
+            report_checks -through $bit -path_delay max -group_path_count 1 \
+                -format full -fields {capacitance} -digits 6 -no_line_splits
+        }
         report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -path_delay max \
             -group_path_count 1 -format full -fields {capacitance} -digits 6 -no_line_splits
         report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -to [get_pins *gate/GATE] \
@@ -43,8 +49,8 @@ if {[info exists ::env(HOLD_DESTINATIONS)]} {
         # launch independently before perturbing the local routing.
         foreach bank [get_cells {lane*.sram_lo lane*.sram_hi}] {
             foreach sinks [list [get_pins */D] [get_pins *gate/GATE]] {
-                report_checks -from $bank -to $sinks -path_delay max -group_path_count 1 \
-                    -format full -fields {capacitance} -digits 6 -no_line_splits
+                report_checks -from $bank -to $sinks -path_delay max -group_path_count 48 \
+                    -endpoint_path_count 12 -format full -fields {capacitance} -digits 6 -no_line_splits
             }
         }
         puts "SETUP_END"
@@ -54,6 +60,10 @@ if {[info exists ::env(HOLD_DESTINATIONS)]} {
         report_checks -to [get_ports uio_oe*] -path_delay max -group_path_count 1 \
             -format full -fields {capacitance} -digits 6 -no_line_splits
         puts "OUTPUT_END"
+        puts "DATA_BEGIN"
+        report_checks -to [get_ports uio_out*] -path_delay max -group_path_count 3 \
+            -format full -fields {capacitance} -digits 6 -no_line_splits
+        puts "DATA_END"
     }
     puts "SRAM_ELECTRICAL_BEGIN"
     report_check_types -max_slew -max_capacitance -violators -digits 6
