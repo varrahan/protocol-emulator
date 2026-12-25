@@ -8,14 +8,15 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 tile, timing and power](docs/revision5-tile.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing, area and power](docs/revision5-dynamic.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. See the [6 × 4 tile comparison](docs/revision5-tile.md),
+unchanged. See the [USB and Ethernet power results](docs/revision5-dynamic.md),
+the [6 × 4 tile comparison](docs/revision5-tile.md),
 the [8 × 4 area optimization](docs/revision5-area.md),
 the [hold optimization](docs/revision5-hold.md),
 the [setup optimization](docs/revision5-setup.md),

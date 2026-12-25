@@ -105,7 +105,12 @@ Eligible ×1 fanout repeaters on those outputs need at least 52 fF of load.
 The routed audit checks that each isolated enable or antenna branch
 retains its original driver and loads. The [clock tree tests](test_clock_trim.py)
 cover the two-row floorplan and reject taps inside the serial runs.
-See the [6 × 4 comparison](../docs/revision5-tile.md).
+After the first clock route, the [clock planner](../scripts/clock_groups.py)
+keeps each packet load under its original gate and combines pairs of
+four-flop synchronizer branches. The audit compares the complete final
+clock graph with the plan, including each clock source and drive size.
+See the [dynamic power comparison](../docs/revision5-dynamic.md) and
+the [6 × 4 floorplan](../docs/revision5-tile.md).
 
 The [reset tie planner](../scripts/tie_groups.py) considers only private
 high ties on inactive register resets. Each retained driver serves at most
