@@ -5,6 +5,11 @@ import csv
 import math
 import re
 
+if __package__:
+    from .hold_recovery import protected_branches, verify_recovery
+else:
+    from hold_recovery import protected_branches, verify_recovery
+
 GUARD_NS = 0.110
 # Keep additional margin for estimating a post-trim layout on pre-trim RC.
 PREVIEW_NS = GUARD_NS + 0.060
@@ -23,12 +28,15 @@ def write_patches(layout, out):
 
 
 def clock_route(path, fixed=True):
+    return clock_geometry(primary_net(path), fixed, "Primary clock")
+
+
+def clock_geometry(net, fixed, name):
     # OpenDB may emit the paths in a different order. Keep duplicates,
     # layers, coordinates, via names, taper flags, NDR and load identities.
-    net = primary_net(path)
     header, kind, route = re.split(r"\+ (ROUTED|FIXED) ", net, maxsplit=1)
     if fixed and kind != "FIXED":
-        raise ValueError(f"Primary clock is not fixed in {path}")
+        raise ValueError(f"{name} is not fixed")
     pins, rules = header.split("+ USE CLOCK")
     return (sorted(re.findall(r"\( .*? \)", pins)), rules.strip(),
             sorted(" ".join(p.split()) for p in re.split(r"\s+NEW ", route)))
@@ -190,7 +198,16 @@ def check_eco(run):
     after = set(cells)
     step, = run.glob("*-project-prunehold")
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
-    check_setup_drivers(step, nl.read_text(), result.read_text())
+    grouped, = run.glob("*-project-routegroups/*.nl.v")
+    check_setup_drivers(step, nl.read_text(), grouped.read_text())
+    verify_recovery(grouped.read_text(), result.read_text())
+    grouped_def, = grouped.parent.glob("*.def")
+    initial_routes = protected_branches(grouped_def)
+    final_routes = protected_branches(final)
+    for name, net in initial_routes.items():
+        if clock_geometry(net, False, name) != clock_geometry(final_routes[name], True, name):
+            raise ValueError(f"Changed protected clock route {name}")
+    print(f"Verified {len(initial_routes)} protected clock branches")
     if (not after or before - after != selected(run) or after - before != set(added)
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")

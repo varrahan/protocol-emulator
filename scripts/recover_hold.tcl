@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# Only data nets are edited. Keep all existing cells at their routed locations.
+source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+read_current_odb
+set block [ord::get_db_block]
+proc records {name} {
+    set f [open [file join $::env(STEP_DIR) $name] r]
+    set result [read $f]
+    close $f
+    return $result
+}
+proc clear_signal {net} {
+    if {[$net getSigType] ne "SIGNAL" || [llength [$net getBTerms]] || [$net getWireType] eq "FIXED"} {
+        error "Protected signal [$net getName]"
+    }
+    if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+}
+global_route -start_incremental
+foreach {name old new} [records drivers.txt] {
+    set inst [$block findInst $name]
+    if {[[$inst getMaster] getName] ne "sg13cmos5l_$old"} {error "Unexpected driver $name"}
+    foreach pin {A X} {clear_signal [[$inst findITerm $pin] getNet]}
+    $inst swapMaster [[ord::get_db] findMaster sg13cmos5l_$new]
+    if {[[$inst getMaster] getName] ne "sg13cmos5l_$new"} {error "Failed to resize $name"}
+    puts "Changed $name from $old to $new"
+}
+foreach {dest x y orient} [records captures.txt] {
+    set pin [[$block findInst $dest] findITerm D]
+    set net [$pin getNet]
+    if {[llength [$net getITerms]] != 2} {error "Expected private data net at $dest"}
+    clear_signal $net
+    insert_buffer -buffer_cell sg13cmos5l_buf_1 -load_pins [get_pins $dest/D] \
+        -buffer_name fifobuf_eco_ -net_name fifo_data_ \
+        -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]
+    set cell [[[$pin getNet] getFirstOutput] getInst]
+    if {![string match fifobuf_eco_* [$cell getName]]} {error "Failed to buffer $dest/D"}
+    $cell setOrient [expr {$orient eq "N" ? "R0" : "MX"}]
+    $cell setLocation $x $y
+    $cell setPlacementStatus PLACED
+    puts "Added [$cell getName] on $dest/D"
+}
+global_route -end_incremental -allow_congestion
+# The incremental detailed router can move nearby clock routes even
+# when the edited nets only carry data. Preserve the critical branches.
+source [file join [file dirname [info script]] lock_route.tcl]
+foreach {name patches} [records locked.txt] {
+    set net [$block findNet $name]
+    if {$net eq "NULL"} {error "Missing clock $name"}
+    lock_route $net $patches
+}
+check_placement -verbose
+write_views

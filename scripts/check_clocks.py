@@ -225,6 +225,58 @@ def check_removed_pins(text, owners):
     return len(timed), min(timed.values())
 
 
+# Extracted 6 x 4 hold minima in ns before the synchronizer clock change
+# (b87ac31). Keep enable and FIFO checks separate from global worst slack.
+# Columns are enable, RX0 -> TX1, RX1 -> TX0.
+HOLD_FLOORS = {
+    "nom_fast_1p32V_m40C": (0.184216, 0.335728, 0.562739),
+    "nom_typ_1p20V_25C": (0.467617, 0.667327, 0.937421),
+    "nom_slow_1p08V_125C": (1.037710, 1.239008, 1.653830),
+}
+
+
+def fifo_paths(tree):
+    """Identify both registered RX fronts and all reachable TX data pins."""
+    regs = {q: n for n, (cell, _, q) in tree.items() if q and cell.startswith("dfrbpq_")}
+    groups = {}
+    for lane in range(2):
+        peer = 1 - lane
+        launch = set()
+        for bit in range(8):
+            # The two names describe the same routed byte after flattening.
+            aliases = (f"lane{lane}.rx_mail[{bit}]", f"lane{peer}.route_data[{bit}]")
+            cell, = [regs[q] for q in aliases if q in regs]
+            launch.add(cell)
+        capture = {regs[f"lane{peer}.txq.data[{row}][{bit}]"]
+                   for row in range(8) for bit in range(8)}
+        capture.update(regs[f"lane{peer}.stream.tx_head[{bit}]"] for bit in range(8))
+        if len(launch) != 8 or len(capture) != 72:
+            raise ValueError("Incomplete FIFO register set")
+        groups[f"RX{lane}-TX{peer}"] = (launch, capture)
+    return groups
+
+
+def check_recovered_holds(corner, gate_min, groups, reports):
+    gate_floor, *floors = HOLD_FLOORS[corner]
+    if not math.isfinite(gate_min) or gate_min < gate_floor:
+        raise ValueError(f"{corner} enable hold {gate_min} ns below {gate_floor} ns")
+    if list(groups) != ["RX0-TX1", "RX1-TX0"] or len(reports) != len(groups):
+        raise ValueError("Missing FIFO hold report")
+    for (direction, (launch, capture)), floor, report in zip(groups.items(), floors, reports):
+        label, body = report.split("\n", 1)
+        starts = re.findall(r"^Startpoint: (\S+)", body, re.M)
+        ends = re.findall(r"^Endpoint: (\S+)", body, re.M)
+        slacks = [float(v) for v in re.findall(r"([-\d.]+)\s+slack \(MET\)", body)]
+        if (label != direction or set(starts) != launch or set(ends) != capture
+                or len(starts) != len(ends) or len(ends) != len(capture)
+                or len(slacks) != len(capture) or body.count("Path Type: min") != len(capture)):
+            raise ValueError(f"{corner} incomplete {direction} hold coverage")
+        worst = min(slacks)
+        if not math.isfinite(worst) or worst < floor:
+            raise ValueError(f"{corner} {direction} hold {worst} ns below {floor} ns")
+        print(f"{corner} {direction} {len(slacks)} FIFO destinations, min hold {worst:.6f} ns")
+
+
 def check(run):
     run = run.resolve()
     config = json.loads((run / "resolved.json").read_text())
@@ -252,7 +304,13 @@ def check(run):
         raise SystemExit(f"Integrated clock gate mismatch {sorted(required ^ gates)}")
     flops, parents = clock_sources(text)
     check_interface_clocks(flops, parents)
-    check_sram_clocks(read_tree(text))
+    tree = read_tree(text)
+    check_sram_clocks(tree)
+    groups = fifo_paths(tree)
+    fifo_pins = "\n".join(
+        direction + " {" + " ".join(n + "/CLK" for n in sorted(launch)) + "} {"
+        + " ".join(n + "/D" for n in sorted(capture)) + "}"
+        for direction, (launch, capture) in groups.items())
     check_bank_clocks(flops, banks)
     check_packet_clocks(flops, parents)
     check_packet_banks(flops, parents)
@@ -267,6 +325,7 @@ def check(run):
                    CELLS=at_corner(config["CELL_LIBS"], corner),
                    MEMORY=at_corner(sram["lib"], corner))
         env["HOLD_ENDPOINTS"] = "\n".join(owners)
+        env["FIFO_PATHS"] = fifo_pins
         report = out / (corner + ".rpt")
         with report.open("w") as log:
             subprocess.run(["bash", "scripts/eda.sh", "sta", "-no_init", "-exit",
@@ -275,6 +334,7 @@ def check(run):
         text = report.read_text()
         if "VIOLATED" in text or "Error:" in text:
             raise SystemExit(f"Clock checks failed in {report}")
+        text, *fifo_reports = text.split("FIFO_HOLD ")
         count, worst = check_removed_pins(text, owners)
         print(f"{corner} {count} timed destinations after pruning, min {worst*1000:.3f} ps")
         for edge in ("rise", "fall"):
@@ -302,6 +362,7 @@ def check(run):
             if set(endpoints) != gates:
                 raise SystemExit(f"{corner} {kind} gate mismatch {set(endpoints) ^ gates}")
             print(f"{corner} {len(gates)} gates, worst {kind} slack {min(endpoints.values()):.4f} ns")
+        check_recovered_holds(corner, min(paths["min"].values()), groups, fifo_reports)
 
 
 if __name__ == "__main__":

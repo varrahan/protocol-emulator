@@ -70,7 +70,9 @@
       "+Project.TrimClocks": "Project.RouteClocks",
       "+Project.RouteClocks": "Project.RegroupClocks",
       "+Project.RegroupClocks": "Project.RouteGroups",
-      "+Project.RouteGroups": "Project.ExportPowerPins",
+      "+Project.RouteGroups": "Project.RecoverHold",
+      "+Project.RecoverHold": "Project.RouteRecovery",
+      "+Project.RouteRecovery": "Project.ExportPowerPins",
       "OpenROAD.FillInsertion": "Project.LocalFill",
       "+OpenROAD.ResizerTimingPostGRT": "Project.SizeSramDrivers"
     }

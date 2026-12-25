@@ -9,6 +9,7 @@ from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADSte
 from scripts.clock_groups import write_regroup
 from scripts.clock_trim import write_plan
 from scripts.hold_eco import clock_route, write_patches
+from scripts.hold_recovery import write_locks, write_recovery
 from scripts.select_holds import select
 from scripts.tie_groups import freed_sites, write_groups
 
@@ -94,6 +95,26 @@ class RegroupClocks(TrimClocks):
 class RouteGroups(RoutePruned):
     id = "Project.RouteGroups"
     name = "Route Regrouped Clock Nets"
+
+
+@Step.factory.register()
+class RecoverHold(TrimClocks):
+    id = "Project.RecoverHold"
+    name = "Repair Enable and FIFO Data Paths"
+    prepare_plan = staticmethod(write_recovery)
+
+    def run(self, state_in, **kwargs):
+        write_locks(state_in[DesignFormat.DEF], self.step_dir)
+        return super().run(state_in, **kwargs)
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "recover_hold.tcl")
+
+
+@Step.factory.register()
+class RouteRecovery(RoutePruned):
+    id = "Project.RouteRecovery"
+    name = "Route Enable and FIFO Repairs"
 
 
 @Step.factory.register()

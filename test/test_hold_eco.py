@@ -2,13 +2,91 @@
 """Regression checks for physical selection and clock preservation."""
 import pytest
 
+from scripts.check_clocks import HOLD_FLOORS, check_recovered_holds, fifo_paths
 from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_removed_pins,
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
 from scripts.hold_eco import check_padding, check_setup_drivers
+from scripts.hold_recovery import LOCKED, RESIZE, SITES, verify_recovery, write_locks, write_recovery
 from scripts.select_holds import output_drivers, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
 from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
+
+
+def test_data_path_repairs(tmp_path):
+    def netlist(repaired):
+        rows = []
+        for name, sizes in RESIZE.items():
+            rows.append(f" sg13cmos5l_{sizes[int(repaired)]} {name} (.A(a), .X(x_{name}));")
+        for i, q in enumerate(SITES):
+            data = f"d{i}"
+            if repaired:
+                data = f"buf{i}"
+                rows.append(f" sg13cmos5l_buf_1 fifobuf_eco_{i} (.A(d{i}), .X({data}));")
+            rows.append(f" sg13cmos5l_dfrbpq_1 ff{i} (.D({data}), .Q(\\{q} ), .CLK(clk));")
+        return "\n".join(rows)
+
+    before, after = netlist(False), netlist(True)
+    path = tmp_path / "top.nl.v"
+    path.write_text(before)
+    write_recovery(path, tmp_path)
+    assert (tmp_path / "captures.txt").read_text().splitlines() == [
+        f"ff{i} {x} {y} {orient}" for i, (x, y, orient) in enumerate(SITES.values())]
+    verify_recovery(before, after)
+    verify_recovery(before, after + "\n sg13cmos5l_decap_4 FILLER_0_0 ();")
+    with pytest.raises(ValueError):
+        verify_recovery(before, after + "\n sg13cmos5l_buf_1 unwanted (.A(d0), .X(extra));")
+    for old, new in [("A(d0)", "A(d1)"), ("D(buf1)", "D(buf0)"), ("CLK(clk)", "CLK(buf0)"),
+                     ("buf_1 wire2189", "buf_4 wire2189"), ("X(buf0)", "X(d0)")]:
+        with pytest.raises(ValueError):
+            verify_recovery(before, after.replace(old, new))
+    with pytest.raises(ValueError):
+        verify_recovery(before.replace("ff0", "ff1"), after)
+
+
+def test_preserve_recovery_clock_routes(tmp_path):
+    layout = tmp_path / "top.def"
+    nets = [f"    - {name} + USE CLOCK + ROUTED Metal2 ( 0 0 ) RECT ( -5 0 5 10 ) ;"
+            for name in reversed(LOCKED)]
+    layout.write_text(f"\nNETS {len(nets)} ;\n" + "\n".join(nets) + "\nEND NETS\n")
+    write_locks(layout, tmp_path)
+    assert (tmp_path / "locked.txt").read_text().splitlines() == [
+        name + " {-5 0 5 10}" for name in LOCKED]
+    layout.write_text(layout.read_text().replace("USE CLOCK", "USE SIGNAL", 1))
+    with pytest.raises(ValueError):
+        write_locks(layout, tmp_path)
+
+
+@pytest.mark.parametrize("corner", HOLD_FLOORS)
+def test_enable_and_fifo_hold_limits(corner):
+    tree = {}
+    for lane in range(2):
+        for bit in range(8):
+            signals = [f"lane{lane}.txq.data[{i}][{bit}]" for i in range(8)]
+            signals += [f"lane{lane}.stream.tx_head[{bit}]",
+                        f"lane{lane}.rx_mail[{bit}]" if lane == 0 else f"lane0.route_data[{bit}]"]
+            for q in signals:
+                tree[f"ff{len(tree)}"] = ("dfrbpq_1", "leaf", q)
+    groups = fifo_paths(tree)
+    gate, *fifo = HOLD_FLOORS[corner]
+    reports = []
+    for (direction, (starts, ends)), slack in zip(groups.items(), fifo):
+        assert len(starts) == 8 and len(ends) == 72
+        reports.append(direction + "\n" + "".join(
+            f"Startpoint: {sorted(starts)[i%8]}\nEndpoint: {end}\nPath Type: min\n{slack:.6f} slack (MET)\n"
+            for i, end in enumerate(ends)))
+    check_recovered_holds(corner, gate, groups, reports)
+    with pytest.raises(ValueError, match="enable hold"):
+        check_recovered_holds(corner, gate - 0.001, groups, reports)
+    for i in range(2):
+        bad = reports.copy()
+        bad[i] = bad[i].replace(f"{fifo[i]:.6f}", "0.300000", 1)
+        with pytest.raises(ValueError, match="below"):
+            check_recovered_holds(corner, gate, groups, bad)
+    with pytest.raises(ValueError, match="coverage"):
+        check_recovered_holds(corner, gate, groups, reports[::-1])
+    with pytest.raises(ValueError, match="coverage"):
+        check_recovered_holds(corner, gate, groups, [reports[0].replace("Endpoint:", "", 1), reports[1]])
 
 
 def test_tie_distance_and_fanout():

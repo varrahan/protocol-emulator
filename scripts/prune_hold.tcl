@@ -5,47 +5,10 @@ read_current_odb
 set block [ord::get_db_block]
 set primary [$block findNet $::env(CLOCK_PORT)]
 if {[$primary getWire] eq "NULL"} {error "Expected a detailed primary clock route"}
-# Setting the dbNet flag alone leaves ROUTED path records in the wire.
-# Replay OpenROAD's detailed paths with FIXED records, including the
-# per-layer non-default rules, pin extensions, vias and minimum-area patches.
-proc lock_route {net file} {
-    set wire [$net getWire]
-    set fd [open $file r]
-    set rects [read $fd]
-    close $fd
-    set d [odb::new_dbWireDecoder]
-    set e [odb::new_dbWireEncoder]
-    $d begin $wire
-    $e begin $wire
-    while {[set op [$d next]] != $::odb::dbWireDecoder_END_DECODE} {
-        if {$op == $::odb::dbWireDecoder_PATH} {
-            set layer [$d getLayer]
-            if {[$d peek] == $::odb::dbWireDecoder_RULE} {
-                $d next
-                $e newPath $layer FIXED [$d getRule]
-            } else {
-                $e newPath $layer FIXED
-            }
-        } elseif {$op == $::odb::dbWireDecoder_POINT} {
-            $e addPoint {*}[$d getPoint]
-        } elseif {$op == $::odb::dbWireDecoder_POINT_EXT} {
-            $e addPoint {*}[$d getPoint_ext]
-        } elseif {$op == $::odb::dbWireDecoder_TECH_VIA} {
-            $e addTechVia [$d getTechVia]
-        } elseif {$op == $::odb::dbWireDecoder_RECT} {
-            $e addRect {*}[lrange $rects 0 3]
-            set rects [lrange $rects 4 end]
-        } else {
-            error "Unexpected clock wire record $op"
-        }
-    }
-    if {[llength $rects]} {error "Unmatched primary clock patches"}
-    $e end
-    odb::delete_dbWireEncoder $e
-    odb::delete_dbWireDecoder $d
-    $net setWireType FIXED
-}
-lock_route $primary [file join $::env(STEP_DIR) clock_patches.txt]
+source [file join [file dirname [info script]] lock_route.tcl]
+set fd [open [file join $::env(STEP_DIR) clock_patches.txt] r]
+lock_route $primary [read $fd]
+close $fd
 
 proc prune_hold {block name} {
     set cell [$block findInst $name]
