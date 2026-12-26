@@ -109,7 +109,16 @@ After the first clock route, the [clock planner](../scripts/clock_groups.py)
 keeps each packet load under its original gate and combines pairs of
 four-flop synchronizer branches. The audit compares the complete final
 clock graph with the plan, including each clock source and drive size.
-See the [dynamic power comparison](../docs/revision5-dynamic.md) and
+
+After clock regrouping, the [hold repair](../scripts/hold_recovery.py)
+resizes two interface enable drivers and adds a local data buffer in
+each FIFO direction. The layout audit checks the signal connections
+and nine protected clock routes. The extracted
+[clock checks](../scripts/check_clocks.py) enforce the earlier 6 × 4
+hold minima for 40 enables and 72 FIFO capture pins per direction at
+each corner. Each FIFO report restricts launches to the other channel's
+eight RX front registers. See the [hold recovery results](../docs/revision5-recovery.md),
+the [dynamic power comparison](../docs/revision5-dynamic.md) and
 the [6 × 4 floorplan](../docs/revision5-tile.md).
 
 The [reset tie planner](../scripts/tie_groups.py) considers only private
