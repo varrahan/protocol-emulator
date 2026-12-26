@@ -14,7 +14,8 @@ else:
 SITES = {
     "lane0.stream.literal[14]": (76800, 234360, "FS"),
     "lane1.pc[1]": (837120, 423360, "FS"),
-    "lane1.pc[2]": (828000, 434700, "N"),
+    # Place above the guard, east of the fixed setup clock on Metal2.
+    "lane1.pc[2]": (831360, 438480, "FS"),
     "lane0.partial[10]": (233760, 143640, "FS"),
     "lane0.rx_routed": (681600, 374220, "N"),
     "lane0.rx_mail[7]": (623520, 343980, "N"),
@@ -34,8 +35,8 @@ SITES = {
 
 # Split before the existing guard so its output still feeds the capture.
 GUARDED = {"lane1.pc[2]", "lane0.rx_routed", "lane0.tx_routed"}
-# Leave one synchronizer leaf available for shorter routing. Preserve the
-# other clocks' geometry to keep the FIFO and enable path skew stable.
+# Allow the synchronizer leaf to shorten. Freeze the rest to protect
+# launch and capture skew, including the lane 1 setup clock.
 REROUTE = {"clknet_2_0_0_clk_regs"}
 # Recover setup into lane1.exec_gate and the RX0 -> TX1 data path.
 DRIVERS = {"fanout678": ("buf_1", "buf_2"), "fanout936": ("buf_1", "buf_2")}
@@ -50,7 +51,7 @@ def clock_nets(path):
 def freeze_clocks(layout, directory):
     clocks = clock_nets(layout)
     if not REROUTE <= clocks.keys() or any("+ FIXED " in clocks[n] for n in REROUTE):
-        raise ValueError("Missing or previously fixed synchronizer route")
+        raise ValueError("Missing or previously fixed clock route")
     write_clock_patches({n: v for n, v in clocks.items() if n not in REROUTE and "+ FIXED " not in v},
                         directory)
 

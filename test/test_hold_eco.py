@@ -14,6 +14,20 @@ from scripts.select_holds import CELL, clears_guard, destinations, local_holds, 
 from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
 
 
+def test_fast_hold_clock_exceptions(tmp_path):
+    layout = tmp_path / "clock.def"
+    free = "clknet_2_0_0_clk_regs"
+    setup = "clknet_1_1_0_lane1.stream.setup_clk"
+    body = "".join(f"    - {n} + USE CLOCK + ROUTED Metal2 ( 0 0 ) ;\n"
+                   for n in (free, setup, "keep"))
+    layout.write_text("\nNETS 3 ;\n" + body + "END NETS\n")
+    fast_hold.freeze_clocks(layout, tmp_path)
+    assert (tmp_path / "locked.txt").read_text() == setup + " {}\nkeep {}\n"
+    layout.write_text(layout.read_text().replace(free, "missing"))
+    with pytest.raises(ValueError, match="clock route"):
+        fast_hold.freeze_clocks(layout, tmp_path)
+
+
 def test_private_fast_hold_repairs(tmp_path):
     rows = []
     for name, (master, _) in fast_hold.DRIVERS.items():
