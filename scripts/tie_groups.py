@@ -75,14 +75,15 @@ def freed_sites(layout, routed=None):
     positions = {name: (int(x), int(y), side) for name, x, y, side in re.findall(
         r"^    - (\S+) sg13cmos5l_tiehi .*?\+ PLACED \( (\d+) (\d+) \) (N|FS) ;",
         layout.read_text(), re.M)}
-    # Antenna repair follows tie sharing. A diode spans three 480 nm
-    # sites in this library and may reclaim part of a former tie cell.
+    # Post-route buffers and antenna diodes can reclaim part of a removed
+    # tie. Count their full widths in 480 nm sites, excluding passive fill.
+    widths = {"antennanp": 3, "buf_1": 4, "buf_2": 5, "buf_4": 8}
     occupied = set()
     if routed is not None:
-        for x, y in re.findall(
-                r"^    - \S+ sg13cmos5l_antennanp .*?\+ (?:PLACED|FIXED) \( (\d+) (\d+) \)",
+        for master, x, y in re.findall(
+                r"^    - \S+ sg13cmos5l_(antennanp|buf_[124]) .*?\+ (?:PLACED|FIXED) \( (\d+) (\d+) \)",
                 routed.read_text(), re.M):
-            occupied.update((int(x) + dx, int(y)) for dx in (0, 480, 960))
+            occupied.update((int(x) + 480 * i, int(y)) for i in range(widths[master]))
     return [(x, y, side) for x, y, side in (positions[name] for name in removed)
             if (x + 480, y) not in occupied and (x + 960, y) not in occupied]
 

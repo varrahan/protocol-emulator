@@ -164,6 +164,15 @@ def test_tie_connectivity(tmp_path):
         assert freed_sites(layout, placed) == []
     placed.write_text(diode.format(11440))
     assert freed_sites(layout, placed) == freed_sites(layout)
+    for size, width in [(1, 4), (2, 5), (4, 8)]:
+        cell = f"    - fastbuf_eco_1 sg13cmos5l_buf_{size} + SOURCE TIMING + PLACED"
+        # An exact abutment is legal. A one-site overlap at either edge is not.
+        for x in (10480 - width * 480, 11440):
+            placed.write_text(f"{cell} ( {x} 0 ) N ;")
+            assert freed_sites(layout, placed) == freed_sites(layout)
+        for x in (10480 - (width - 1) * 480, 10960):
+            placed.write_text(f"{cell} ( {x} 0 ) N ;")
+            assert freed_sites(layout, placed) == []
     spacer = "    - RESET_GAP_1 sg13cmos5l_fill_2 + SOURCE DIST + PLACED ( 10480 0 ) N ;"
     placed.write_text(spacer)
     check_spacers(layout, placed)
