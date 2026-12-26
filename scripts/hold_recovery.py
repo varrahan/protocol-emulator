@@ -36,9 +36,13 @@ def protected_branches(path):
 
 def write_locks(layout, directory):
     nets = protected_branches(layout)
+    write_clock_patches({name: nets[name] for name in LOCKED}, directory)
+
+
+def write_clock_patches(nets, directory):
     with (Path(directory) / "locked.txt").open("w") as out:
-        for name in LOCKED:
-            offsets = re.findall(r"\bRECT \( ([-\d ]+) \)", nets[name])
+        for name, body in nets.items():
+            offsets = re.findall(r"\bRECT \( ([-\d ]+) \)", body)
             print(name, "{" + " ".join(offsets) + "}", file=out)
 
 
@@ -80,7 +84,7 @@ def write_recovery(netlist, directory):
             print(name, old, new, file=out)
     with (Path(directory) / "captures.txt").open("w") as out:
         for q, site in SITES.items():
-            print(by_q[q], *site, file=out)
+            print(by_q[q], "D", *site, file=out)
 
 
 def verify_recovery(original, final):
@@ -90,28 +94,32 @@ def verify_recovery(original, final):
     by_q = targets(expected)
     for name, (_, new) in RESIZE.items():
         expected[name] = (new, expected[name][1])
+    verify_buffers(expected, actual, [(reg, "D") for reg in by_q.values()], "fifobuf_eco_")
+    print(f"Verified {len(RESIZE)} driver changes and {len(by_q)} local data buffers")
 
+
+def verify_buffers(expected, actual, targets, prefix):
+    """Apply only the planned input splits, then compare every cell and pin."""
     added = actual.keys() - expected.keys()
     buffers = {}
     used = {net for _, pins in expected.values() for net in pins.values()}
     for name in added:
         cell, pins = actual[name]
-        if (not re.fullmatch(r"fifobuf_eco_\d+", name) or cell != "buf_1"
+        if (not re.fullmatch(re.escape(prefix) + r"\d+", name) or cell != "buf_1"
                 or pins.keys() != {"A", "X"} or not pins["X"]
                 or pins["X"] in used or pins["X"] in buffers):
             raise ValueError(f"Unexpected hold buffer {name}")
         buffers[pins["X"]] = name
-    for reg in by_q.values():
-        if reg not in actual or "D" not in actual[reg][1]:
-            raise ValueError(f"Missing capture {reg}")
-        dest = actual[reg][1]["D"]
+    for reg, port in targets:
+        if reg not in actual or port not in actual[reg][1]:
+            raise ValueError(f"Missing capture {reg}/{port}")
+        dest = actual[reg][1][port]
         if dest not in buffers:
-            raise ValueError(f"Missing local buffer at {reg}/D")
+            raise ValueError(f"Missing local buffer at {reg}/{port}")
         name = buffers.pop(dest)
         data = expected[reg][1]
-        expected[name] = ("buf_1", {"A": data["D"], "X": dest})
-        data["D"] = dest
+        expected[name] = ("buf_1", {"A": data[port], "X": dest})
+        data[port] = dest
     if actual != expected:
         bad = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
         raise ValueError(f"Unexpected changes after hold recovery at {bad[:5]}")
-    print(f"Verified {len(RESIZE)} driver changes and {len(added)} local data buffers")

@@ -40,9 +40,16 @@ check_groups(layout, initial.read_text(), final.read_text())
 filled, = run.glob("final/def/*.def")
 check_spacers(layout, filled)
 corners = config["STA_CORNERS"]
-required = {"nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C"}
-if not required.issubset(corners):
-    raise SystemExit(f"Missing required IHP corners: {required.difference(corners)}")
+# Preserve the recovered setup/hold envelope (ddacf56, ns) and require
+# the fast corner to clear the new target, including endpoints outside
+# the explicit enable and FIFO path groups.
+minimum = {
+    "nom_slow_1p08V_125C": {"setup": 1.977273, "hold": 0.713994},
+    "nom_typ_1p20V_25C": {"setup": 6.808206, "hold": 0.361648},
+    "nom_fast_1p32V_m40C": {"setup": 8.937719, "hold": 0.170},
+}
+if missing := minimum.keys() - set(corners):
+    raise SystemExit(f"Missing required IHP corners: {missing}")
 if not 0 < float(config["CLOCK_PERIOD"]) <= 1000 / 60:
     raise SystemExit("Layout must target at least 60 MHz")
 report, = run.glob("*-openroad-irdropreport/irdrop.rpt")
@@ -82,8 +89,9 @@ for corner in corners:
             raise SystemExit(f"{corner} {name} = {metrics[name + suffix]}")
     for test in ("setup", "hold"):
         value = float(metrics[f"timing__{test}__ws" + suffix])
-        if not math.isfinite(value) or value < 0:
-            raise SystemExit(f"{corner} invalid {test} slack")
+        floor = minimum.get(corner, {}).get(test, 0)
+        if not math.isfinite(value) or value < floor:
+            raise SystemExit(f"{corner} {test} slack {value} ns below {floor} ns")
         print(f"{corner} worst {test} slack = {value:.4f} ns")
 print("Both rails connected. Routing, antenna, overlap, LVS and timing checks passed.")
 print("Run make precheck for full KLayout DRC.")

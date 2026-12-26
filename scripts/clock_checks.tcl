@@ -26,9 +26,12 @@ if {[info exists ::env(HOLD_ENDPOINTS)]} {
 }
 # Limit the launch set to the peer's RX byte. Unrestricted timing to a
 # storage bit can otherwise report local feedback instead of the FIFO route.
-foreach {direction starts ends} $::env(FIFO_PATHS) {
-    puts "FIFO_HOLD $direction"
-    report_checks -from [get_pins $starts] -to [get_pins $ends] -path_delay min \
-        -group_path_count 128 -endpoint_path_count 1 -digits 6 -format full_clock
+foreach {kind label} {min HOLD max SETUP} {
+    if {$kind eq "max"} {puts "FIFO_SETUP_BEGIN"}
+    foreach {direction starts ends} $::env(FIFO_PATHS) {
+        puts "FIFO_${label} $direction"
+        report_checks -from [get_pins $starts] -to [get_pins $ends] -path_delay $kind \
+            -group_path_count 128 -endpoint_path_count 1 -digits 6 -format full_clock
+    }
 }
 exit

@@ -2,7 +2,8 @@
 """Regression checks for physical selection and clock preservation."""
 import pytest
 
-from scripts.check_clocks import HOLD_FLOORS, check_recovered_holds, fifo_paths
+from scripts import fast_hold
+from scripts.check_clocks import HOLD_FLOORS, SETUP_FLOORS, check_path_margins, fifo_paths
 from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_removed_pins,
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
 from scripts.hold_eco import check_selection, clock_route, write_patches
@@ -11,6 +12,49 @@ from scripts.hold_recovery import LOCKED, RESIZE, SITES, verify_recovery, write_
 from scripts.select_holds import output_drivers, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
 from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
+
+
+def test_private_fast_hold_repairs(tmp_path):
+    rows = []
+    for name, (master, _) in fast_hold.DRIVERS.items():
+        rows.append(f" sg13cmos5l_{master} {name} (.A(src), .X(out_{name}));")
+    for i, q in enumerate(fast_hold.SITES):
+        d = f"data{i}"
+        if q in fast_hold.GUARDED:
+            rows.append(f" sg13cmos5l_dlygate4sd1_1 hold_guard_{i} (.A({d}), .X(guard{i}));")
+            d = f"guard{i}"
+        rows.append(f" sg13cmos5l_dfrbpq_1 ff{i} (.D({d}), .CLK(clk), .Q(\\{q} ));")
+    rows += [" sg13cmos5l_dlygate4sd3_1 hold1 (.A(\\lane0.partial[18] ), .X(delayed));",
+             " sg13cmos5l_inv_1 invert (.A(delayed), .Y(inv));"]
+    before = "\n".join(rows)
+    path = tmp_path / "start.nl.v"
+    path.write_text(before)
+    fast_hold.write_fast(path, tmp_path)
+    captures = (tmp_path / "captures.txt").read_text().splitlines()
+    assert len(captures) == len(fast_hold.SITES)
+    after = before
+    for name, (old, new) in fast_hold.DRIVERS.items():
+        after = after.replace(f"{old} {name} ", f"{new} {name} ")
+    for i, (q, line) in enumerate(zip(fast_hold.SITES, captures)):
+        inst, port, *_ = line.split()
+        if q in fast_hold.GUARDED:
+            assert (inst, port) == (f"hold_guard_{i}", "A")
+            net = f"data{i}"
+        elif q == "lane0.partial[22]":
+            assert (inst, port) == ("invert", "A")
+            net = "delayed"
+        else:
+            assert (inst, port) == (f"ff{i}", "D")
+            net = f"data{i}"
+        after = after.replace(f"{inst} (.{port}({net})", f"{inst} (.{port}(new{i})")
+        after += f"\n sg13cmos5l_buf_1 fastbuf_eco_{i} (.A({net}), .X(new{i}));"
+    fast_hold.verify_fast(before, after)
+    with pytest.raises(ValueError):
+        fast_hold.verify_fast(before, after.replace(".A(data0)", ".A(data1)"))
+    with pytest.raises(ValueError):
+        fast_hold.verify_fast(before, after.replace(".CLK(clk)", ".CLK(new0)", 1))
+    with pytest.raises(ValueError, match="guard"):
+        fast_hold.verify_fast(before.replace("hold_guard_", "unexpected_"), after)
 
 
 def test_data_path_repairs(tmp_path):
@@ -31,7 +75,7 @@ def test_data_path_repairs(tmp_path):
     path.write_text(before)
     write_recovery(path, tmp_path)
     assert (tmp_path / "captures.txt").read_text().splitlines() == [
-        f"ff{i} {x} {y} {orient}" for i, (x, y, orient) in enumerate(SITES.values())]
+        f"ff{i} D {x} {y} {orient}" for i, (x, y, orient) in enumerate(SITES.values())]
     verify_recovery(before, after)
     verify_recovery(before, after + "\n sg13cmos5l_decap_4 FILLER_0_0 ();")
     with pytest.raises(ValueError):
@@ -58,7 +102,8 @@ def test_preserve_recovery_clock_routes(tmp_path):
 
 
 @pytest.mark.parametrize("corner", HOLD_FLOORS)
-def test_enable_and_fifo_hold_limits(corner):
+@pytest.mark.parametrize("kind,limits", [("min", HOLD_FLOORS), ("max", SETUP_FLOORS)])
+def test_enable_and_fifo_limits(corner, kind, limits):
     tree = {}
     for lane in range(2):
         for bit in range(8):
@@ -68,25 +113,25 @@ def test_enable_and_fifo_hold_limits(corner):
             for q in signals:
                 tree[f"ff{len(tree)}"] = ("dfrbpq_1", "leaf", q)
     groups = fifo_paths(tree)
-    gate, *fifo = HOLD_FLOORS[corner]
+    gate, *fifo = limits[corner]
     reports = []
     for (direction, (starts, ends)), slack in zip(groups.items(), fifo):
         assert len(starts) == 8 and len(ends) == 72
         reports.append(direction + "\n" + "".join(
-            f"Startpoint: {sorted(starts)[i%8]}\nEndpoint: {end}\nPath Type: min\n{slack:.6f} slack (MET)\n"
+            f"Startpoint: {sorted(starts)[i%8]}\nEndpoint: {end}\nPath Type: {kind}\n{slack:.6f} slack (MET)\n"
             for i, end in enumerate(ends)))
-    check_recovered_holds(corner, gate, groups, reports)
-    with pytest.raises(ValueError, match="enable hold"):
-        check_recovered_holds(corner, gate - 0.001, groups, reports)
+    check_path_margins(corner, kind, gate, groups, reports)
+    with pytest.raises(ValueError, match="enable"):
+        check_path_margins(corner, kind, gate - 0.001, groups, reports)
     for i in range(2):
         bad = reports.copy()
         bad[i] = bad[i].replace(f"{fifo[i]:.6f}", "0.300000", 1)
         with pytest.raises(ValueError, match="below"):
-            check_recovered_holds(corner, gate, groups, bad)
+            check_path_margins(corner, kind, gate, groups, bad)
     with pytest.raises(ValueError, match="coverage"):
-        check_recovered_holds(corner, gate, groups, reports[::-1])
+        check_path_margins(corner, kind, gate, groups, reports[::-1])
     with pytest.raises(ValueError, match="coverage"):
-        check_recovered_holds(corner, gate, groups, [reports[0].replace("Endpoint:", "", 1), reports[1]])
+        check_path_margins(corner, kind, gate, groups, [reports[0].replace("Endpoint:", "", 1), reports[1]])
 
 
 def test_tie_distance_and_fanout():

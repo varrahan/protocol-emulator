@@ -225,13 +225,18 @@ def check_removed_pins(text, owners):
     return len(timed), min(timed.values())
 
 
-# Extracted 6 x 4 hold minima in ns before the synchronizer clock change
-# (b87ac31). Keep enable and FIFO checks separate from global worst slack.
+# Extracted 6 x 4 margins in ns from ddacf56. Keep enable and FIFO
+# checks separate from global worst slack.
 # Columns are enable, RX0 -> TX1, RX1 -> TX0.
 HOLD_FLOORS = {
-    "nom_fast_1p32V_m40C": (0.184216, 0.335728, 0.562739),
-    "nom_typ_1p20V_25C": (0.467617, 0.667327, 0.937421),
-    "nom_slow_1p08V_125C": (1.037710, 1.239008, 1.653830),
+    "nom_fast_1p32V_m40C": (0.192521, 0.370230, 0.597566),
+    "nom_typ_1p20V_25C": (0.482878, 0.718128, 0.988274),
+    "nom_slow_1p08V_125C": (1.053904, 1.317771, 1.735201),
+}
+SETUP_FLOORS = {
+    "nom_fast_1p32V_m40C": (10.344476, 14.298837, 14.650660),
+    "nom_typ_1p20V_25C": (7.543648, 13.203632, 13.751575),
+    "nom_slow_1p08V_125C": (1.977273, 11.302983, 12.175217),
 }
 
 
@@ -256,12 +261,13 @@ def fifo_paths(tree):
     return groups
 
 
-def check_recovered_holds(corner, gate_min, groups, reports):
-    gate_floor, *floors = HOLD_FLOORS[corner]
+def check_path_margins(corner, kind, gate_min, groups, reports):
+    check, limits = {"min": ("hold", HOLD_FLOORS), "max": ("setup", SETUP_FLOORS)}[kind]
+    gate_floor, *floors = limits[corner]
     if not math.isfinite(gate_min) or gate_min < gate_floor:
-        raise ValueError(f"{corner} enable hold {gate_min} ns below {gate_floor} ns")
+        raise ValueError(f"{corner} enable {check} {gate_min} ns below {gate_floor} ns")
     if list(groups) != ["RX0-TX1", "RX1-TX0"] or len(reports) != len(groups):
-        raise ValueError("Missing FIFO hold report")
+        raise ValueError(f"Missing FIFO {check} report")
     for (direction, (launch, capture)), floor, report in zip(groups.items(), floors, reports):
         label, body = report.split("\n", 1)
         starts = re.findall(r"^Startpoint: (\S+)", body, re.M)
@@ -269,12 +275,12 @@ def check_recovered_holds(corner, gate_min, groups, reports):
         slacks = [float(v) for v in re.findall(r"([-\d.]+)\s+slack \(MET\)", body)]
         if (label != direction or set(starts) != launch or set(ends) != capture
                 or len(starts) != len(ends) or len(ends) != len(capture)
-                or len(slacks) != len(capture) or body.count("Path Type: min") != len(capture)):
-            raise ValueError(f"{corner} incomplete {direction} hold coverage")
+                or len(slacks) != len(capture) or body.count(f"Path Type: {kind}") != len(capture)):
+            raise ValueError(f"{corner} incomplete {direction} {check} coverage")
         worst = min(slacks)
         if not math.isfinite(worst) or worst < floor:
-            raise ValueError(f"{corner} {direction} hold {worst} ns below {floor} ns")
-        print(f"{corner} {direction} {len(slacks)} FIFO destinations, min hold {worst:.6f} ns")
+            raise ValueError(f"{corner} {direction} {check} {worst} ns below {floor} ns")
+        print(f"{corner} {direction} {len(slacks)} FIFO destinations, min {check} {worst:.6f} ns")
 
 
 def check(run):
@@ -334,7 +340,9 @@ def check(run):
         text = report.read_text()
         if "VIOLATED" in text or "Error:" in text:
             raise SystemExit(f"Clock checks failed in {report}")
-        text, *fifo_reports = text.split("FIFO_HOLD ")
+        text, setup = text.split("FIFO_SETUP_BEGIN\n")
+        text, *hold_reports = text.split("FIFO_HOLD ")
+        setup_reports = setup.split("FIFO_SETUP ")[1:]
         count, worst = check_removed_pins(text, owners)
         print(f"{corner} {count} timed destinations after pruning, min {worst*1000:.3f} ps")
         for edge in ("rise", "fall"):
@@ -362,7 +370,8 @@ def check(run):
             if set(endpoints) != gates:
                 raise SystemExit(f"{corner} {kind} gate mismatch {set(endpoints) ^ gates}")
             print(f"{corner} {len(gates)} gates, worst {kind} slack {min(endpoints.values()):.4f} ns")
-        check_recovered_holds(corner, min(paths["min"].values()), groups, fifo_reports)
+        check_path_margins(corner, "min", min(paths["min"].values()), groups, hold_reports)
+        check_path_margins(corner, "max", min(paths["max"].values()), groups, setup_reports)
 
 
 if __name__ == "__main__":

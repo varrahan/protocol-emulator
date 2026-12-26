@@ -6,8 +6,10 @@ import math
 import re
 
 if __package__:
+    from .fast_hold import REROUTE, clock_nets, verify_fast
     from .hold_recovery import protected_branches, verify_recovery
 else:
+    from fast_hold import REROUTE, clock_nets, verify_fast
     from hold_recovery import protected_branches, verify_recovery
 
 GUARD_NS = 0.110
@@ -200,7 +202,17 @@ def check_eco(run):
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
     grouped, = run.glob("*-project-routegroups/*.nl.v")
     check_setup_drivers(step, nl.read_text(), grouped.read_text())
-    verify_recovery(grouped.read_text(), result.read_text())
+    recovered, = run.glob("*-project-routerecovery/*.nl.v")
+    verify_recovery(grouped.read_text(), recovered.read_text())
+    verify_fast(recovered.read_text(), result.read_text())
+    recovered_def, = recovered.parent.glob("*.def")
+    prior_clocks, final_clocks = map(clock_nets, (recovered_def, final))
+    if prior_clocks.keys() != final_clocks.keys() or not REROUTE < prior_clocks.keys():
+        raise ValueError("Clock net set changed during fast hold repair")
+    for name in prior_clocks.keys() - REROUTE:
+        if clock_geometry(prior_clocks[name], False, name) != clock_geometry(final_clocks[name], True, name):
+            raise ValueError(f"Fast hold repair changed protected clock route {name}")
+    print(f"Verified {len(prior_clocks) - len(REROUTE)} clock routes across fast hold repair")
     grouped_def, = grouped.parent.glob("*.def")
     initial_routes = protected_branches(grouped_def)
     final_routes = protected_branches(final)

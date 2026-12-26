@@ -8,6 +8,7 @@ from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADSte
 
 from scripts.clock_groups import write_regroup
 from scripts.clock_trim import write_plan
+from scripts.fast_hold import freeze_clocks, write_fast
 from scripts.hold_eco import clock_route, write_patches
 from scripts.hold_recovery import write_locks, write_recovery
 from scripts.select_holds import select
@@ -102,9 +103,10 @@ class RecoverHold(TrimClocks):
     id = "Project.RecoverHold"
     name = "Repair Enable and FIFO Data Paths"
     prepare_plan = staticmethod(write_recovery)
+    prepare_locks = staticmethod(write_locks)
 
     def run(self, state_in, **kwargs):
-        write_locks(state_in[DesignFormat.DEF], self.step_dir)
+        self.prepare_locks(state_in[DesignFormat.DEF], self.step_dir)
         return super().run(state_in, **kwargs)
 
     def get_script_path(self):
@@ -115,6 +117,20 @@ class RecoverHold(TrimClocks):
 class RouteRecovery(RoutePruned):
     id = "Project.RouteRecovery"
     name = "Route Enable and FIFO Repairs"
+
+
+@Step.factory.register()
+class FastHold(RecoverHold):
+    id = "Project.FastHold"
+    name = "Add Local Fast-Corner Data Delays"
+    prepare_plan = staticmethod(write_fast)
+    prepare_locks = staticmethod(freeze_clocks)
+
+
+@Step.factory.register()
+class RouteFastHold(RoutePruned):
+    id = "Project.RouteFastHold"
+    name = "Route Local Fast-Corner Repairs"
 
 
 @Step.factory.register()
