@@ -8,14 +8,15 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing, area and power](docs/revision5-recovery.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Programs](examples/programs.py) · [Tests](test/README.md) · [Revision 5 timing, area and power](docs/revision5-fast.md) · [SRAM power audit](docs/sram-power-audit.md)
 
 ## Revision 5 UART-to-SPI bridge
 
 Revision 5 adds two independent FIFO routes. A channel can forward each
 received byte to the other channel's transmit queue without a host transaction
 or a GPIO connection. Both routes default to off. The instruction format is
-unchanged. See the [6 × 4 enable and FIFO hold recovery](docs/revision5-recovery.md),
+unchanged. See the [fast-corner hold results](docs/revision5-fast.md),
+the [6 × 4 enable and FIFO hold recovery](docs/revision5-recovery.md),
 the [USB and Ethernet power results](docs/revision5-dynamic.md),
 the [6 × 4 tile comparison](docs/revision5-tile.md),
 the [8 × 4 area optimization](docs/revision5-area.md),
@@ -110,12 +111,15 @@ uses extracted setup paths to size SRAM read and output drivers. It
 previews the data and clock changes, bypasses 40 balancing stages and
 adds delay on short paths with enough setup slack. The final
 extraction checks a 110 ps hold guard on every timed destination downstream
-of a removed delay cell.
+of a removed delay cell. The final routing pass adds 17 private data
+buffers and strengthens two drivers. Signoff requires at least 170 ps
+of fast-corner hold slack and preserves the earlier setup and hold
+limits for both FIFO directions and the clock enables.
 To save area, nearby flip-flops share the cells that tie their unused
 asynchronous reset pins high. Each shared tie drives at most four pins.
 The final netlist check verifies every register's reset connection.
 After routing, the fill step centers a passive spacer in each recovered
-gap that remains free after antenna repair.
+gap that remains free after antenna repair and data buffering.
 See the [60 MHz tile, timing and power results](docs/revision5-tile.md),
 [clock buffer investigation](docs/clock-buffers.md) and
 [earlier placement study](docs/placement.md).

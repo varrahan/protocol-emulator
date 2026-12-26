@@ -113,11 +113,18 @@ clock graph with the plan, including each clock source and drive size.
 After clock regrouping, the [hold repair](../scripts/hold_recovery.py)
 resizes two interface enable drivers and adds a local data buffer in
 each FIFO direction. The layout audit checks the signal connections
-and nine protected clock routes. The extracted
-[clock checks](../scripts/check_clocks.py) enforce the earlier 6 × 4
-hold minima for 40 enables and 72 FIFO capture pins per direction at
-each corner. Each FIFO report restricts launches to the other channel's
-eight RX front registers. See the [hold recovery results](../docs/revision5-recovery.md),
+and nine protected clock routes. The [fast hold pass](../scripts/fast_hold.py)
+then adds 17 private buffers and strengthens two signal drivers. Only
+one synchronizer leaf may reroute. The audit checks the resulting clock
+geometry, buffer connections and passive spacer placement.
+
+The [layout checks](../scripts/check_layout.py) require at least 170 ps
+of fast hold slack. The extracted [clock checks](../scripts/check_clocks.py)
+enforce the prior setup and hold minima for 40 enables and 72 FIFO
+capture pins per direction at each corner. Each FIFO report restricts
+launches to the other channel's eight RX front registers.
+See the [fast hold comparison](../docs/revision5-fast.md),
+the [hold recovery results](../docs/revision5-recovery.md),
 the [dynamic power comparison](../docs/revision5-dynamic.md) and
 the [6 × 4 floorplan](../docs/revision5-tile.md).
 
