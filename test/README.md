@@ -118,12 +118,22 @@ then adds 17 private buffers and strengthens two signal drivers. Only
 one synchronizer leaf may reroute. The audit checks the resulting clock
 geometry, buffer connections and passive spacer placement.
 
-The [layout checks](../scripts/check_layout.py) require at least 170 ps
+The [margin pass](../scripts/margin_hold.py) extracts the routed design
+again. It checks 1,937 register data pins and 40 clock enables, then
+buffers private inputs with fast hold below 200 ps. The planner preserves
+existing delay chains and avoids clock tracks at buffer pins.
+The [balance pass](../scripts/balance_hold.py) strengthens seven drivers,
+buffers five more paths and removes one single-load clock buffer per lane 1
+SRAM bank. The audit checks the exact netlist edits and compares the other
+858 clock routes with the layout before balancing.
+
+The [layout checks](../scripts/check_layout.py) require at least 200 ps
 of fast hold slack. The extracted [clock checks](../scripts/check_clocks.py)
 enforce the prior setup and hold minima for 40 enables and 72 FIFO
 capture pins per direction at each corner. Each FIFO report restricts
 launches to the other channel's eight RX front registers.
-See the [fast hold comparison](../docs/revision5-fast.md),
+See the [200 ps comparison](../docs/revision5-margin.md),
+the [170 ps comparison](../docs/revision5-fast.md),
 the [hold recovery results](../docs/revision5-recovery.md),
 the [dynamic power comparison](../docs/revision5-dynamic.md) and
 the [6 × 4 floorplan](../docs/revision5-tile.md).
