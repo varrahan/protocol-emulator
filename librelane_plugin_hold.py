@@ -6,11 +6,14 @@ from librelane.state import DesignFormat
 from librelane.steps import Step
 from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
 
+from scripts.balance_hold import write_balance
+from scripts.check_clocks import at_corner
 from scripts.clock_groups import write_regroup
 from scripts.clock_trim import write_plan
 from scripts.fast_hold import freeze_clocks, write_fast
 from scripts.hold_eco import clock_route, write_patches
 from scripts.hold_recovery import write_locks, write_recovery
+from scripts.margin_hold import screen
 from scripts.select_holds import select
 from scripts.tie_groups import freed_sites, write_groups
 
@@ -131,6 +134,54 @@ class FastHold(RecoverHold):
 class RouteFastHold(RoutePruned):
     id = "Project.RouteFastHold"
     name = "Route Local Fast-Corner Repairs"
+
+
+@Step.factory.register()
+class MarginExtraction(RCX):
+    id = "Project.MarginExtraction"
+    name = "Extract Repaired Layout for Fast Hold Screening"
+
+
+@Step.factory.register()
+class MarginHold(OpenROADStep):
+    id = "Project.MarginHold"
+    name = "Buffer Short Data and Clock Enable Paths"
+    inputs = PruneHold.inputs
+
+    def run(self, state_in, **kwargs):
+        fast, = [c for c in self.config["STA_CORNERS"] if "_fast_" in c]
+        sram, = self.config["MACROS"].values()
+        spef, = state_in[DesignFormat.SPEF].values()
+        lef, = self.config["CELL_LEFS"]
+        screen(Path(self.step_dir), Path(state_in[DesignFormat.NETLIST]),
+               Path(state_in[DesignFormat.DEF]), Path(lef), spef,
+               at_corner(self.config["CELL_LIBS"], fast), at_corner(sram.lib, fast))
+        return super().run(state_in, **kwargs)
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "recover_hold.tcl")
+
+
+@Step.factory.register()
+class RouteMarginHold(RoutePruned):
+    id = "Project.RouteMarginHold"
+    name = "Route Private Margin Repairs"
+
+
+@Step.factory.register()
+class BalanceHold(TrimClocks):
+    id = "Project.BalanceHold"
+    name = "Balance SRAM Clocks and Restore Setup and FIFO Margins"
+    prepare_plan = staticmethod(write_balance)
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "recover_hold.tcl")
+
+
+@Step.factory.register()
+class RouteBalanceHold(RoutePruned):
+    id = "Project.RouteBalanceHold"
+    name = "Route Balance Changes"
 
 
 @Step.factory.register()

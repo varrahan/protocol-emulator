@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Only data nets are edited. Keep all existing cells at their routed locations.
+# The balance pass can also trim the two private SRAM clock stages.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
 set block [ord::get_db_block]
@@ -16,15 +16,20 @@ proc clear_signal {net} {
     if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
 }
 global_route -start_incremental
-foreach {name old new} [records drivers.txt] {
-    set inst [$block findInst $name]
-    if {[[$inst getMaster] getName] ne "sg13cmos5l_$old"} {error "Unexpected driver $name"}
-    foreach pin {A X} {clear_signal [[$inst findITerm $pin] getNet]}
-    $inst swapMaster [[ord::get_db] findMaster sg13cmos5l_$new]
-    if {[[$inst getMaster] getName] ne "sg13cmos5l_$new"} {error "Failed to resize $name"}
-    puts "Changed $name from $old to $new"
+set prefix [dict get {Project.RecoverHold fifo Project.FastHold fast
+                      Project.MarginHold margin Project.BalanceHold balance} $::env(STEP_ID)]
+if {$prefix eq "balance"} {
+    source [file join [file dirname [info script]] balance_hold.tcl]
+} else {
+    foreach {name old new} [records drivers.txt] {
+        set inst [$block findInst $name]
+        if {[[$inst getMaster] getName] ne "sg13cmos5l_$old"} {error "Unexpected driver $name"}
+        foreach pin {A X} {clear_signal [[$inst findITerm $pin] getNet]}
+        $inst swapMaster [[ord::get_db] findMaster sg13cmos5l_$new]
+        if {[[$inst getMaster] getName] ne "sg13cmos5l_$new"} {error "Failed to resize $name"}
+        puts "Changed $name from $old to $new"
+    }
 }
-set prefix [expr {$::env(STEP_ID) eq "Project.FastHold" ? "fast" : "fifo"}]
 foreach {dest port x y orient} [records captures.txt] {
     set pin [[$block findInst $dest] findITerm $port]
     set net [$pin getNet]

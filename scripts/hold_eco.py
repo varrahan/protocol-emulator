@@ -6,11 +6,15 @@ import math
 import re
 
 if __package__:
+    from .balance_hold import BYPASS, verify_balance
     from .fast_hold import REROUTE, clock_nets, verify_fast
     from .hold_recovery import protected_branches, verify_recovery
+    from .margin_hold import verify_margin
 else:
+    from balance_hold import BYPASS, verify_balance
     from fast_hold import REROUTE, clock_nets, verify_fast
     from hold_recovery import protected_branches, verify_recovery
+    from margin_hold import verify_margin
 
 GUARD_NS = 0.110
 # Keep additional margin for estimating a post-trim layout on pre-trim RC.
@@ -186,6 +190,17 @@ def check_padding(plan, nets, guards):
     print(f"Verified {len(seen)} delay cells and their destination pins")
 
 
+def check_clock_edits(before, after, allowed=(), removed=()):
+    if set(after) != set(before) - set(removed) or not set(removed) <= before.keys():
+        raise ValueError("Unexpected clock net set after hold repair")
+    if not set(allowed) <= after.keys():
+        raise ValueError("Missing permitted clock route")
+    for name in after.keys() - set(allowed):
+        if clock_geometry(before[name], False, name) != clock_geometry(after[name], True, name):
+            raise ValueError(f"Hold repair changed protected clock route {name}")
+    return len(after) - len(allowed)
+
+
 def check_eco(run):
     first, = run.glob("*-openroad-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
@@ -204,15 +219,23 @@ def check_eco(run):
     check_setup_drivers(step, nl.read_text(), grouped.read_text())
     recovered, = run.glob("*-project-routerecovery/*.nl.v")
     verify_recovery(grouped.read_text(), recovered.read_text())
-    verify_fast(recovered.read_text(), result.read_text())
+    fast, = run.glob("*-project-routefasthold/*.nl.v")
+    padded, = run.glob("*-project-routemarginhold/*.nl.v")
+    screen, = run.glob("*-project-marginhold/screen.rpt")
+    verify_fast(recovered.read_text(), fast.read_text())
+    verify_margin(fast.read_text(), padded.read_text(), screen.read_text())
+    verify_balance(padded.read_text(), result.read_text())
     recovered_def, = recovered.parent.glob("*.def")
-    prior_clocks, final_clocks = map(clock_nets, (recovered_def, final))
-    if prior_clocks.keys() != final_clocks.keys() or not REROUTE < prior_clocks.keys():
-        raise ValueError("Clock net set changed during fast hold repair")
-    for name in prior_clocks.keys() - REROUTE:
-        if clock_geometry(prior_clocks[name], False, name) != clock_geometry(final_clocks[name], True, name):
-            raise ValueError(f"Fast hold repair changed protected clock route {name}")
-    print(f"Verified {len(prior_clocks) - len(REROUTE)} clock routes across fast hold repair")
+    fast_def, = fast.parent.glob("*.def")
+    padded_def, = padded.parent.glob("*.def")
+    prior, trimmed, frozen, routed = map(clock_nets, (recovered_def, fast_def, padded_def, final))
+    count = check_clock_edits(prior, trimmed, REROUTE)
+    print(f"Verified {count} clock routes across fast hold repair")
+    check_clock_edits(trimmed, frozen)
+    removed = {f"delaynet_{index}_clk" for index in BYPASS}
+    parents = {f"delaynet_{index}_clk" for index, _ in BYPASS.values()}
+    count = check_clock_edits(frozen, routed, parents, removed)
+    print(f"Verified {count} unchanged clock routes across SRAM clock balancing")
     grouped_def, = grouped.parent.glob("*.def")
     initial_routes = protected_branches(grouped_def)
     final_routes = protected_branches(final)

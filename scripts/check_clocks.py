@@ -225,18 +225,18 @@ def check_removed_pins(text, owners):
     return len(timed), min(timed.values())
 
 
-# Extracted 6 x 4 margins in ns from ddacf56. Keep enable and FIFO
+# Extracted 6 x 4 margins in ns from b98fc7d. Keep enable and FIFO
 # checks separate from global worst slack.
 # Columns are enable, RX0 -> TX1, RX1 -> TX0.
 HOLD_FLOORS = {
-    "nom_fast_1p32V_m40C": (0.192521, 0.370230, 0.597566),
-    "nom_typ_1p20V_25C": (0.482878, 0.718128, 0.988274),
-    "nom_slow_1p08V_125C": (1.053904, 1.317771, 1.735201),
+    "nom_fast_1p32V_m40C": (0.192550, 0.405211, 0.597566),
+    "nom_typ_1p20V_25C": (0.482928, 0.769633, 0.988274),
+    "nom_slow_1p08V_125C": (1.053978, 1.398907, 1.735201),
 }
 SETUP_FLOORS = {
-    "nom_fast_1p32V_m40C": (10.344476, 14.298837, 14.650660),
-    "nom_typ_1p20V_25C": (7.543648, 13.203632, 13.751575),
-    "nom_slow_1p08V_125C": (1.977273, 11.302983, 12.175217),
+    "nom_fast_1p32V_m40C": (10.391726, 14.352555, 14.650660),
+    "nom_typ_1p20V_25C": (7.543648, 13.293819, 13.751575),
+    "nom_slow_1p08V_125C": (1.977273, 11.446119, 12.175217),
 }
 
 

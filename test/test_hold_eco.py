@@ -2,16 +2,95 @@
 """Regression checks for physical selection and clock preservation."""
 import pytest
 
-from scripts import fast_hold
+from scripts import balance_hold, fast_hold, margin_hold
 from scripts.check_clocks import HOLD_FLOORS, SETUP_FLOORS, check_path_margins, fifo_paths
 from scripts.check_clocks import (check_bank_clocks, check_packet_clocks, check_removed_pins,
                                   check_packet_banks, clock_sources, fifo_banks, packet_registers)
-from scripts.hold_eco import check_selection, clock_route, write_patches
+from scripts.hold_eco import check_clock_edits, check_selection, clock_route, write_patches
 from scripts.hold_eco import check_padding, check_setup_drivers
 from scripts.hold_recovery import LOCKED, RESIZE, SITES, verify_recovery, write_locks, write_recovery
 from scripts.select_holds import output_drivers, setup_drivers
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
 from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
+
+
+def test_extracted_margin_coverage():
+    netlist = {"first": ("dfrbpq_1", {}), "second": ("dfrbpq_1", {}),
+               "logic": ("nand4_1", {}), "enable": ("lgcp_1", {})}
+    report = ("DATA logic/D 0.120\nDATA first/D 0.200\nDATA second/D 0.199999\n"
+              "Startpoint: first\nEndpoint: enable (rising clock gating-check end-point)\n"
+              "Path Type: min\n  0.191 slack (MET)\n")
+    assert margin_hold.select_sinks(netlist, report) == [("second", "D"), ("enable", "GATE")]
+    for broken in (report.replace("first/D", "second/D"), report.split("Startpoint:")[0],
+                   report.replace("0.200", "inf"), report.replace("min", "max")):
+        with pytest.raises(ValueError):
+            margin_hold.select_sinks(netlist, broken)
+
+
+def test_margin_before_existing_guards():
+    cells = {"src": ("buf_1", {"X": "a"}),
+             "hold_guard_0": ("dlygate4sd3_1", {"A": "a", "X": "b"}),
+             "hold_guard_1": ("dlygate4sd1_1", {"A": "b", "X": "c"}),
+             "ff": ("dfrbpq_1", {"D": "c"})}
+    assert margin_hold.private_targets(cells, [("ff", "D")]) == [("hold_guard_0", "A")]
+    cells["tap"] = ("buf_1", {"A": "a"})
+    with pytest.raises(ValueError, match="private branch"):
+        margin_hold.private_targets(cells, [("ff", "D")])
+
+
+def test_margin_netlist_audit():
+    source = (" sg13cmos5l_buf_1 src (.A(in), .X(a));\n"
+              " sg13cmos5l_dfrbpq_1 ff (.D(a), .Q(q));\n"
+              " sg13cmos5l_lgcp_1 gate (.GATE(q), .CLK(clk), .GCLK(gclk));\n")
+    report = ("DATA ff/D 0.180\nStartpoint: ff\n"
+              "Endpoint: gate (rising clock gating-check end-point)\n"
+              "Path Type: min\n  0.192 slack (MET)\n")
+    result = (source.replace(".D(a)", ".D(b)").replace(".GATE(q)", ".GATE(e)") +
+              " sg13cmos5l_buf_1 marginbuf_eco_1 (.A(a), .X(b));\n"
+              " sg13cmos5l_buf_1 marginbuf_eco_2 (.A(q), .X(e));\n")
+    margin_hold.verify_margin(source, result, report)
+    for damaged in (result.replace(".A(q)", ".A(a)"), result.replace(".D(b)", ".D(a)"),
+                    result.replace(".CLK(clk)", ".CLK(b)")):
+        with pytest.raises(ValueError):
+            margin_hold.verify_margin(source, damaged, report)
+
+
+def test_margin_sites_avoid_clock_tracks():
+    layout = ("UNITS DISTANCE MICRONS 1000 ;\n"
+              "ROW r CoreSite 0 0 N DO 11 BY 1 STEP 480 0 ;\n"
+              "    - target sg13cmos5l_buf_1 + PLACED ( 0 0 ) N ;\n"
+              "NETS 1 ;\n    - clk + USE CLOCK + FIXED Metal2 ( 2400 420 ) ( * 3360 ) ;\n"
+              "END NETS\n")
+    lef = "MACRO sg13cmos5l_buf_1\n  SIZE 1.92 BY 3.78 ;\n"
+    assert list(margin_hold.placement(layout, lef, [("target", "A")])) == [
+        ("target", "A", 2400, 0, "N")]
+    with pytest.raises(ValueError, match="No clear"):
+        list(margin_hold.placement(layout, lef, [("target", "A")] * 2))
+
+
+def test_single_load_sram_bypass():
+    cells = {}
+    for index, (parent, gate) in balance_hold.BYPASS.items():
+        branch = f"delaynet_{index}_clk"
+        cells[f"delaybuf_{index}_clk"] = ("buf_2", {"A": f"delaynet_{parent}_clk", "X": branch})
+        cells[gate] = ("lgcp_1", {"CLK": branch, "GATE": "en"})
+    with pytest.raises(ValueError, match="SRAM clock branch"):
+        balance_hold.bypass_sram_delays({**cells, "tap": ("buf_1", {"A": "delaynet_0_clk"})})
+    balance_hold.bypass_sram_delays(cells)
+    assert cells == {gate: ("lgcp_1", {"CLK": f"delaynet_{parent}_clk", "GATE": "en"})
+                     for parent, gate in balance_hold.BYPASS.values()}
+
+
+def test_clock_edits_require_exact_exceptions():
+    net = "( gate CLK ) + USE CLOCK + FIXED Metal2 ( 0 0 ) ( * 420 )"
+    moved = net.replace("420", "840")
+    before = {"stable": net, "tap": net, "removed": net}
+    after = {"stable": net, "tap": moved}
+    assert check_clock_edits(before, after, {"tap"}, {"removed"}) == 1
+    with pytest.raises(ValueError, match="protected clock"):
+        check_clock_edits(before, after, (), {"removed"})
+    with pytest.raises(ValueError, match="net set"):
+        check_clock_edits(before, after, {"tap"})
 
 
 def test_fast_hold_clock_exceptions(tmp_path):

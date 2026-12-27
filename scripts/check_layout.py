@@ -5,10 +5,12 @@ import json
 import math
 from pathlib import Path
 
+from balance_hold import BYPASS
 from clock_inventory import inventory
 from clock_groups import verify_regroup
 from clock_trim import read_tree, verify
 from hold_eco import check_eco
+from margin_hold import TARGET_NS
 from tie_groups import check_groups, check_spacers
 
 
@@ -16,10 +18,12 @@ def check_clock_buffers(run):
     """Independently reconstruct the allowed trim from the post-hold netlist."""
     original, = run.glob("*-project-routepruned/*.nl.v")
     trimmed, = run.glob("*-project-routeclocks/*.nl.v")
-    final, = (run / "final/nl").glob("*.nl.v")
     tree = read_tree(trimmed.read_text())
     verify(read_tree(original.read_text()), tree)
-    sizes = verify_regroup(tree, read_tree(final.read_text()))
+    padded, = run.glob("*-project-routemarginhold/*.nl.v")
+    sizes = verify_regroup(tree, read_tree(padded.read_text()))
+    # check_eco verifies every cell and pin across the final clock bypasses.
+    sizes["buf_2"] -= len(BYPASS)
     physical = inventory(run)["total"]
     for drive in (1, 2, 8):
         if physical[f"x{drive}"] != sizes[f"buf_{drive}"]:
@@ -40,13 +44,13 @@ check_groups(layout, initial.read_text(), final.read_text())
 filled, = run.glob("final/def/*.def")
 check_spacers(layout, filled)
 corners = config["STA_CORNERS"]
-# Preserve the recovered setup/hold envelope (ddacf56, ns) and require
+# Preserve the previous fast hold build (b98fc7d, ns) and require
 # the fast corner to clear the new target, including endpoints outside
 # the explicit enable and FIFO path groups.
 minimum = {
     "nom_slow_1p08V_125C": {"setup": 1.977273, "hold": 0.713994},
-    "nom_typ_1p20V_25C": {"setup": 6.808206, "hold": 0.361648},
-    "nom_fast_1p32V_m40C": {"setup": 8.937719, "hold": 0.170},
+    "nom_typ_1p20V_25C": {"setup": 6.808206, "hold": 0.366849},
+    "nom_fast_1p32V_m40C": {"setup": 8.937719, "hold": TARGET_NS},
 }
 if missing := minimum.keys() - set(corners):
     raise SystemExit(f"Missing required IHP corners: {missing}")

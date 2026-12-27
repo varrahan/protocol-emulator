@@ -74,7 +74,12 @@
       "+Project.RecoverHold": "Project.RouteRecovery",
       "+Project.RouteRecovery": "Project.FastHold",
       "+Project.FastHold": "Project.RouteFastHold",
-      "+Project.RouteFastHold": "Project.ExportPowerPins",
+      "+Project.RouteFastHold": "Project.MarginExtraction",
+      "+Project.MarginExtraction": "Project.MarginHold",
+      "+Project.MarginHold": "Project.RouteMarginHold",
+      "+Project.RouteMarginHold": "Project.BalanceHold",
+      "+Project.BalanceHold": "Project.RouteBalanceHold",
+      "+Project.RouteBalanceHold": "Project.ExportPowerPins",
       "OpenROAD.FillInsertion": "Project.LocalFill",
       "+OpenROAD.ResizerTimingPostGRT": "Project.SizeSramDrivers"
     }
