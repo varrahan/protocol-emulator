@@ -1,0 +1,4 @@
+corner,grid_violations,vpwr_drop_mv,vgnd_drop_mv,sta_checks,worst_setup_ns,worst_hold_ns,phy_margin_skew_ns,phy_margin_10ns_ns,exchanges,correct_pong,fcs_wire_hex,silent_bad_fcs,silent_drop,late_samples,stale_samples
+slow_1p08V_125C,0,0.145,0.162,33,0.142116,0.149007,1.689128,5.689128,782,760,2b170462,11,11,0,0
+typ_1p20V_25C,0,0.165,0.184,33,1.391479,0.275129,1.969293,5.969293,782,760,2b170462,11,11,0,0
+fast_1p32V_m40C,0,0.188,0.209,33,2.101247,0.117209,2.122149,6.122149,782,760,2b170462,11,11,0,0

@@ -4,7 +4,8 @@ import os
 
 import cocotb
 from cocotb.task import bridge, resume
-from test import Board, EXAMPLES, Program, pattern, uart_rx
+from test import Board, BuiltProgram
+from pec import assemble, compile_protocol
 from tools.host import Emulator, FAULT, RX_VALID, TX_READY
 
 
@@ -25,8 +26,8 @@ async def uart_to_spi_bridge(dut):
     def configure(rx):
         h = Emulator(lambda x: port.__setitem__(0, x), lambda: port[1], delay)
         h.req = b.req
-        h.load(0, rx.image())
-        h.load(1, EXAMPLES["bridge_spi_tx"]().image())
+        h.load(0, rx)
+        h.load(1, BuiltProgram("bridge_spi_tx").image())
         assert h.fifo_routes() == 0
         h.set_fifo_route(0)
         assert h.fifo_routes() == 1
@@ -47,7 +48,11 @@ async def uart_to_spi_bridge(dut):
     if os.environ.get("BRIDGE_SWEEP") == "1":
         rates.extend([1_000_000, 500_000, 250_000])
     for baud in rates:
-        rx = EXAMPLES["bridge_uart_rx"]() if baud == 2_000_000 else uart_rx(baud)
+        if baud == 2_000_000:
+            rx = BuiltProgram("bridge_uart_rx").image()
+        else:
+            source = f"protocol Rx {{ clock 60MHz; use uart.rx(baud={baud}, pin=P0); }}"
+            rx = assemble(compile_protocol(source).assembly)
         b.req = await configure(rx)
         assert b.oe == 0xB0 and b.out == 0x80
         period = 60_000_000 // baud
@@ -87,18 +92,45 @@ async def uart_to_spi_bridge(dut):
 
 
 @cocotb.test()
+async def tree_timeout_to_spi(dut):
+    """Route the I²C fallback result to SPI on the source lane's HALT edge."""
+    b = Board(dut)
+    await b.reset(2)  # SDA pulled up, target holds SCL low.
+    await b.load(1, BuiltProgram("bridge_spi_tx"))
+    await b.load(0, BuiltProgram("i2c_tree"))
+    await b.enqueue(0x42)
+    await b.command(1, 13)  # RX0 -> TX1
+    await b.command(1, 3)
+    # Both programs run without host intervention. The receiver must be
+    # able to finish the transmitted byte after the I²C tree has halted.
+    await b.until(lambda: b.oe == 0xb0 and not (b.out & 0x80), 2100)
+    assert b.host & 0x30 == 0x20  # Only channel 1 is still running.
+    bits = []
+    previous = b.out
+    for _ in range(110):
+        await b.cycles()
+        assert b.oe == 0xb0
+        if b.out & 0x80:
+            break
+        if b.out & 0x10 and not previous & 0x10:
+            bits.append((b.out >> 5) & 1)
+        previous = b.out
+    assert b.out & 0x80 and bits == [0, 0, 0, 0, 0, 0, 1, 0]
+    assert await b.command(7, 0) & 12 == 4
+    assert await b.command(7, 14) == 2
+    for lane in (0, 1):
+        await b.command(0, lane)
+        assert await b.command(7, 12) == await b.command(7, 13) == 0
+
+
+@cocotb.test()
 async def route_ownership_and_stop(dut):
     """Reconfiguration, nibble ownership and STOP precisely at a transfer."""
     b = Board(dut)
     await b.reset()
     assert await b.command(1, 15) == 0
-    src = Program()
-    src.emit("pins", pattern("---1"))
-    for _ in range(8):
-        src.emit(sample=("msb", 0), op="push")
-    src.emit(op="halt")
-    sink = Program()
-    sink.emit("pins", pattern("---1"), hit=0)
+    src = ["wait pins:---1"] + ["push sample=msb:P0"] * 8 + ["halt"]
+    sink = ["wait pins:---1 hit=0"]
     await b.load(0, src)
     await b.load(1, sink)
     await b.command(3, 0xB)
@@ -154,19 +186,11 @@ async def route_backpressure(dut):
     b = Board(dut)
     await b.reset()
     data = bytes(range(0xA0, 0xB0))
-    src = Program()
-    for offset in range(0, len(data), 4):
-        src.store_packet(512 + offset, data[offset:offset+4])
-    src.drain_packet(512, len(data))
-    src.label("wait")
-    src.emit("pins", pattern("---1"), hit="wait")
-    dst = Program()
-    dst.emit("pins", pattern("---1"))
-    dst.label("next")
-    dst.emit("tx", op="pull")
-    for _ in range(8):
-        dst.emit(send=("msb", 1))
-    dst.emit(pins="--z-", hit="next")
+    src = [f"store_packet address={512+i} data={data[i:i+4].hex()}"
+           for i in range(0, len(data), 4)]
+    src += [f"drain_packet address=512 length={len(data)}", "idle: wait pins:---1 hit=idle"]
+    dst = (["wait pins:---1", "next: pull when=tx"] + ["nop send=msb:P1"] * 8
+           + ["nop pins=--z- hit=next"])
     await b.load(1, src)
     await b.load(0, dst)
     prefix = bytes(range(8))
@@ -201,14 +225,8 @@ async def route_overflow_and_recovery(dut):
     """An unthrottled producer faults on byte 17. The first 16 remain intact."""
     b = Board(dut)
     await b.reset(1)
-    src = Program()
-    src.emit(sample=("msb", 0), op="push", hit=0)
-    dst = Program()
-    dst.emit("pins", pattern("---1"))
-    dst.label("read")
-    dst.emit("tx", op="pull")
-    dst.emit(send=("lsb", 1))
-    dst.emit(pins="--z-", hit="read")
+    src = ["push sample=msb:P0 hit=0"]
+    dst = ["wait pins:---1", "read: pull when=tx", "nop send=lsb:P1", "nop pins=--z- hit=read"]
     await b.load(0, src)
     await b.load(1, dst)
     await b.command(0, 0)
@@ -244,18 +262,12 @@ async def route_both_directions(dut):
     await b.reset()
     payloads = (b"abcdEFGH", b"4321WXYZ")
     for lane in range(2):
-        p = Program()
-        p.store_packet(512, payloads[lane][:4])
-        p.store_packet(516, payloads[lane][4:])
-        p.drain_packet(512, 8)
-        p.fill_packet(520, 8)
+        p = [f"store_packet address=512 data={payloads[lane][:4].hex()}",
+             f"store_packet address=516 data={payloads[lane][4:].hex()}",
+             "drain_packet address=512 length=8", "fill_packet address=520 length=8"]
         for i, value in enumerate(payloads[1-lane]):
-            p.read_packet(520+i)
-            p.emit("byte", 0xFF00 | value, miss="bad")
-        p.label("ok")
-        p.emit(pins="---1", hit="ok")
-        p.label("bad")
-        p.emit(op="halt")
+            p += [f"read_packet address={520+i}", f"nop when=byte:{value} miss=bad"]
+        p += ["ok: nop pins=---1 hit=ok", "bad: halt"]
         await b.load(lane, p)
     for lane in range(2):
         await b.command(0, lane)

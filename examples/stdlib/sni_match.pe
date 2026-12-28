@@ -1,0 +1,4 @@
+protocol sni_match {
+    clock 60MHz;
+    use ethernet.match(local=0x020000000001, remote=0x020000000002, request=0x50494e47);
+}

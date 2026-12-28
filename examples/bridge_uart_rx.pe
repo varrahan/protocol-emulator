@@ -1,0 +1,5 @@
+// Channel 0, RX on P0. The host enables RX0 to TX1 after loading both lanes.
+protocol BridgeUartRx {
+    clock 60MHz;
+    use uart.rx(baud=2000000, pin=P0);
+}

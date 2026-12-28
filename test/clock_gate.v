@@ -8,3 +8,8 @@ module sg13cmos5l_lgcp_1 (output wire GCLK, input wire CLK, GATE);
             gate_latched <= GATE;
     assign GCLK = CLK && gate_latched;
 endmodule
+
+// Functional version of the IHP output-enable selector for RTL tests.
+module sg13cmos5l_mux2_2 (output wire X, input wire A0, A1, S);
+    assign X = S ? A1 : A0;
+endmodule

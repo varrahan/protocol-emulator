@@ -1,0 +1,4 @@
+protocol sni_rx {
+    clock 60MHz;
+    use ethernet.rx(phy=sni, capacity=1518);
+}

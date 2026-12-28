@@ -69,6 +69,24 @@ proc size_setup_paths {block} {
         puts "Sized setup driver $name to $target"
         lappend resized $name
     }
+    set f [open [file join $::env(STEP_DIR) launch.txt] r]
+    foreach {name drive} [read $f] {
+        set cell [$block findInst $name]
+        if {$drive ni {1 2} || $name in $resized ||
+            [[$cell getMaster] getName] ne "sg13cmos5l_buf_$drive"} {
+            error "Unexpected SNI data buffer $name"
+        }
+        foreach term {A X} {
+            set net [[$cell findITerm $term] getNet]
+            if {[$net getSigType] ne "SIGNAL" || [llength [$net getBTerms]] ||
+                [$net getWireType] eq "FIXED"} {error "Protected SNI data at $name"}
+            if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+        }
+        set stronger [[ord::get_db] findMaster sg13cmos5l_buf_[expr {2*$drive}]]
+        $cell swapMaster $stronger
+        lappend resized $name
+    }
+    close $f
     return $resized
 }
 # Use the first extracted route to find long gated clock branches and

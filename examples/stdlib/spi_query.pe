@@ -1,0 +1,4 @@
+protocol spi_query {
+    clock 60MHz;
+    use spi.query(half=10cycles, sample_delay=2cycles);
+}

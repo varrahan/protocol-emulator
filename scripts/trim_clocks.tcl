@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Reroute only nets incident to the selected clock changes.
+# Reroute the selected clock nets, including the packet launch taps.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
 set block [ord::get_db_block]
@@ -72,6 +72,26 @@ foreach name [filelist resize.txt] {
     $cell swapMaster $x1
     if {[[$cell getMaster] getName] ne "sg13cmos5l_buf_1"} {error "Not swapped $name"}
     puts "Downsized clock $name"
+}
+foreach {name root} [filelist launch_taps.txt] {
+    set inv [$block findInst $name]
+    if {![string match sg13cmos5l_inv_* [[$inv getMaster] getName]]} {
+        error "Expected launch clock inverter $name"
+    }
+    set input [$inv findITerm A]
+    if {[string match *.packet_gate $root]} {
+        set gate [$block findInst $root]
+        if {[[$gate getMaster] getName] ne "sg13cmos5l_lgcp_1"} {error "Missing packet gate $root"}
+        set target [[$gate findITerm GCLK] getNet]
+    } else {
+        set target [[[buf $block $root] findITerm X] getNet]
+    }
+    if {[[$input getNet] getId] == [$target getId]} {continue}
+    clearwire [$input getNet]
+    clearwire $target
+    $input disconnect
+    $input connect $target
+    puts "Connected SNI launch inverter $name to $root"
 }
 global_route -end_incremental -allow_congestion
 check_placement -verbose

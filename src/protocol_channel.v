@@ -82,7 +82,13 @@ module protocol_channel (
     wire [63:0] rule = packet_busy ? {resume_pc, 56'h001f0e} : ram;
     reg [3:0] local_drive, local_oe;
     assign drive = line_owner ? line_drive : local_drive;
-    assign oe = line_owner ? line_oe : local_oe;
+    assign {oe[3], oe[1:0]} = line_owner ? {line_oe[3], line_oe[1:0]} :
+                                         {local_oe[3], local_oe[1:0]};
+    // Keep the TX_EN output-enable selector in one cell on both lanes.
+    // Two paths through a decomposed select can pulse OE during handoff.
+    sg13cmos5l_mux2_2 sni_oe_mux (
+        .A0(local_oe[2]), .A1(line_oe[2]), .S(line_owner), .X(oe[2])
+    );
     wire [7:0] hit = rule[63:56];
     wire [7:0] miss = rule[55:48];
     wire invert = rule[47];

@@ -1,0 +1,4 @@
+protocol usb_nak {
+    clock 60MHz;
+    use usb.nak(address=0, endpoint=0);
+}

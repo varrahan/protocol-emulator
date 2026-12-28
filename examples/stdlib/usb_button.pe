@@ -1,0 +1,4 @@
+protocol usb_button {
+    clock 60MHz;
+    use usb.hid_button(vid=0xffff, product=1);
+}

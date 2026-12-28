@@ -6,14 +6,10 @@ import math
 import re
 
 if __package__:
-    from .balance_hold import BYPASS, verify_balance
-    from .fast_hold import REROUTE, clock_nets, verify_fast
-    from .hold_recovery import protected_branches, verify_recovery
+    from .fast_hold import clock_nets
     from .margin_hold import verify_margin
 else:
-    from balance_hold import BYPASS, verify_balance
-    from fast_hold import REROUTE, clock_nets, verify_fast
-    from hold_recovery import protected_branches, verify_recovery
+    from fast_hold import clock_nets
     from margin_hold import verify_margin
 
 GUARD_NS = 0.110
@@ -100,6 +96,13 @@ def check_setup_drivers(step, initial, final):
         if size not in {"2", "4"} or expected.get(name) != f"{kind}_1":
             raise ValueError(f"Invalid setup substitution at {name}")
         expected[name] = f"{kind}_{size}"
+    launch = step / "launch.txt"
+    if launch.exists():
+        for row in launch.read_text().splitlines():
+            name, drive = row.split()
+            if drive not in {"1", "2"} or expected.get(name) != f"buf_{drive}":
+                raise ValueError(f"Invalid SNI substitution at {name}")
+            expected[name] = f"buf_{int(drive) * 2}"
     actual = drivers(final)
     # The independent electrical repairs use x2 isolators. Check the
     # exact signal loads of the new branches separately in the final DEF.
@@ -201,6 +204,45 @@ def check_clock_edits(before, after, allowed=(), removed=()):
     return len(after) - len(allowed)
 
 
+def check_margin(run, final):
+    """Match both sides of each added delay to the original driver and sink."""
+    step, = run.glob("*-project-padhold")
+    original, = run.glob("*-project-routeclocks/*.def")
+    names = (step / "added.txt").read_text().split()
+    targets = (step / "targets.txt").read_text().split()
+    if (len(names) != len(targets) or len(set(names)) != len(names)
+            or len(set(targets)) != len(targets)
+            or not all(re.fullmatch(r"hold_margin_\d+", n) for n in names)):
+        raise ValueError("Invalid post-trim hold selection")
+
+    def signals(path):
+        nets = path.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+        for header in re.findall(r"^    - \S+ (.*?)\+ USE SIGNAL", nets, re.M):
+            yield {f"{cell}/{pin}" for cell, pin in re.findall(r"\( (\S+) (\S+) \)", header)}
+
+    wanted = set(targets)
+    drivers = {}
+    for pins in signals(original):
+        for target in pins & wanted:
+            if len(pins) != 2 or target in drivers:
+                raise ValueError(f"Shared or duplicate hold target {target}")
+            drivers[target], = pins - {target}
+    if drivers.keys() != wanted:
+        raise ValueError("Missing original post-trim hold target")
+    links = {}
+    for pins in signals(final):
+        for pin in pins:
+            if pin.startswith("hold_margin_"):
+                if len(pins) != 2 or pin in links:
+                    raise ValueError(f"Invalid post-trim connection at {pin}")
+                links[pin], = pins - {pin}
+    if set(links) != {f"{n}/{p}" for n in names for p in ("A", "X")} or {
+        links[n + "/X"]: links[n + "/A"] for n in names
+    } != drivers:
+        raise ValueError("Post-trim hold repair changed a data path")
+    return set(names)
+
+
 def check_eco(run):
     first, = run.glob("*-openroad-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
@@ -215,34 +257,16 @@ def check_eco(run):
     after = set(cells)
     step, = run.glob("*-project-prunehold")
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
-    grouped, = run.glob("*-project-routegroups/*.nl.v")
-    check_setup_drivers(step, nl.read_text(), grouped.read_text())
-    recovered, = run.glob("*-project-routerecovery/*.nl.v")
-    verify_recovery(grouped.read_text(), recovered.read_text())
-    fast, = run.glob("*-project-routefasthold/*.nl.v")
-    padded, = run.glob("*-project-routemarginhold/*.nl.v")
+    # Only placement-independent repairs run on the combined netlist.
+    # Verify the data sizing before any subsequent hold buffers are added.
+    pruned, = run.glob("*-project-routepruned/*.nl.v")
+    check_setup_drivers(step, nl.read_text(), pruned.read_text())
+    trimmed, = run.glob("*-project-routeclocks/*.nl.v")
     screen, = run.glob("*-project-marginhold/screen.rpt")
-    verify_fast(recovered.read_text(), fast.read_text())
-    verify_margin(fast.read_text(), padded.read_text(), screen.read_text())
-    verify_balance(padded.read_text(), result.read_text())
-    recovered_def, = recovered.parent.glob("*.def")
-    fast_def, = fast.parent.glob("*.def")
-    padded_def, = padded.parent.glob("*.def")
-    prior, trimmed, frozen, routed = map(clock_nets, (recovered_def, fast_def, padded_def, final))
-    count = check_clock_edits(prior, trimmed, REROUTE)
-    print(f"Verified {count} clock routes across fast hold repair")
-    check_clock_edits(trimmed, frozen)
-    removed = {f"delaynet_{index}_clk" for index in BYPASS}
-    parents = {f"delaynet_{index}_clk" for index, _ in BYPASS.values()}
-    count = check_clock_edits(frozen, routed, parents, removed)
-    print(f"Verified {count} unchanged clock routes across SRAM clock balancing")
-    grouped_def, = grouped.parent.glob("*.def")
-    initial_routes = protected_branches(grouped_def)
-    final_routes = protected_branches(final)
-    for name, net in initial_routes.items():
-        if clock_geometry(net, False, name) != clock_geometry(final_routes[name], True, name):
-            raise ValueError(f"Changed protected clock route {name}")
-    print(f"Verified {len(initial_routes)} protected clock branches")
+    verify_margin(trimmed.read_text(), result.read_text(), screen.read_text())
+    trimmed_def, = trimmed.parent.glob("*.def")
+    count = check_clock_edits(clock_nets(trimmed_def), clock_nets(final))
+    print(f"Verified {count} unchanged clock routes across margin repair")
     if (not after or before - after != selected(run) or after - before != set(added)
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")

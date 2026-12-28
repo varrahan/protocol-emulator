@@ -5,13 +5,12 @@ import json
 import math
 from pathlib import Path
 
-from balance_hold import BYPASS
 from clock_inventory import inventory
-from clock_groups import verify_regroup
 from clock_trim import read_tree, verify
 from hold_eco import check_eco
 from margin_hold import TARGET_NS
 from tie_groups import check_groups, check_spacers
+from power_grid import check_grid_reports
 
 
 def check_clock_buffers(run):
@@ -19,16 +18,16 @@ def check_clock_buffers(run):
     original, = run.glob("*-project-routepruned/*.nl.v")
     trimmed, = run.glob("*-project-routeclocks/*.nl.v")
     tree = read_tree(trimmed.read_text())
-    verify(read_tree(original.read_text()), tree)
-    padded, = run.glob("*-project-routemarginhold/*.nl.v")
-    sizes = verify_regroup(tree, read_tree(padded.read_text()))
-    # check_eco verifies every cell and pin across the final clock bypasses.
-    sizes["buf_2"] -= len(BYPASS)
+    sizes = verify(read_tree(original.read_text()), tree)
+    final, = (run / "final/nl").glob("*.nl.v")
+    if read_tree(final.read_text()) != tree:
+        raise ValueError("Unexpected clock tree changes during extracted hold repair")
     physical = inventory(run)["total"]
-    for drive in (1, 2, 8):
+    for drive in (1, 2, 4, 8):
         if physical[f"x{drive}"] != sizes[f"buf_{drive}"]:
             raise ValueError(f"Clock tree x{drive} count differs between DEF and netlist")
     print(f"Verified clock trim and sink connections. {physical['x8']} x8, "
+          f"{physical['x4']} x4, "
           f"{physical['x2']} x2, {physical['x1']} x1 clock buffers including dummy loads.")
 
 
@@ -56,13 +55,12 @@ if missing := minimum.keys() - set(corners):
     raise SystemExit(f"Missing required IHP corners: {missing}")
 if not 0 < float(config["CLOCK_PERIOD"]) <= 1000 / 60:
     raise SystemExit("Layout must target at least 60 MHz")
-report, = run.glob("*-openroad-irdropreport/irdrop.rpt")
-for rail in ("VPWR", "VGND"):
-    if f"All shapes on net {rail} are connected." not in report.read_text():
-        raise SystemExit(f"{report} did not confirm connectivity of {rail}")
+if not config["ERROR_ON_PDN_VIOLATIONS"]:
+    raise SystemExit("Power-grid violation enforcement disabled")
 
 with (run / "final/metrics.csv").open() as f:
     metrics = dict(csv.reader(f))
+check_grid_reports(run, metrics)
 
 electrical = (
     "design__max_slew_violation__count", "design__max_cap_violation__count",

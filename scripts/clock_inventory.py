@@ -13,7 +13,7 @@ import re
 import sys
 
 COLUMNS = ("buffers", "internal", "leaf", "balancing", "dummy_buffer",
-           "dummy_inverter", "registers", "gates", "sram", "x1", "x2", "x8")
+           "dummy_inverter", "launch_inverter", "registers", "gates", "sram", "x1", "x2", "x4", "x8")
 
 
 def inventory(run):
@@ -26,10 +26,11 @@ def inventory(run):
     parent = {}
     children = defaultdict(list)
     for net in nets.split("\n    - ")[1:]:
-        if "+ USE CLOCK" not in net:
+        # OpenROAD may mark the short inverter-to-CLK connection as SIGNAL.
+        if "+ USE CLOCK" not in net and " CLK )" not in net:
             continue
         pins = re.findall(r"\( (\S+) (\S+) \)", net.split("+ USE")[0])
-        driver, = [n for n, pin in pins if n == "PIN" or pin in ("X", "GCLK")]
+        driver, = [n for n, pin in pins if n == "PIN" or pin in ("X", "Y", "GCLK")]
         for inst, pin in pins:
             if inst == driver or cells[inst].startswith("sg13cmos5l_antenna"):
                 continue
@@ -40,12 +41,14 @@ def inventory(run):
 
     gates = {n for n, cell in cells.items() if cell == "sg13cmos5l_lgcp_1"}
     buffers = {n for n in parent if cells[n].startswith("sg13cmos5l_buf_")}
+    inverters = {n for n in parent if cells[n].startswith("sg13cmos5l_inv_") and children[n]}
+    drivers = buffers | inverters
     if not gates or not gates <= parent.keys():
         raise ValueError("Expected connected integrated clock gates")
     rows = defaultdict(Counter)
     for inst, source in parent.items():
         seen = set()
-        while source in buffers:
+        while source in drivers:
             if source in seen:
                 raise ValueError(f"Clock loop at {source}")
             seen.add(source)
@@ -67,6 +70,8 @@ def inventory(run):
                 row["leaf"] += 1
             else:
                 raise ValueError(f"Unexpected unloaded buffer {inst}")
+        elif inst in inverters:
+            row["launch_inverter"] += 1
         elif cell.startswith("sg13cmos5l_inv_") and inst.startswith("clkload") and not children[inst]:
             row["dummy_inverter"] += 1
         elif inst in gates:
@@ -83,11 +88,13 @@ def inventory(run):
     totals = sum(rows.values(), Counter())
     classes = {
         "buffers": "clock_buffer",
-        "dummy_inverter": "clock_inverter",
         "gates": "clock_gate_cell",
         "registers": "sequential_cell",
         "sram": "macro",
     }
+    if totals["dummy_inverter"] + totals["launch_inverter"] != int(
+            metrics["design__instance__count__class:clock_inverter"]):
+        raise ValueError("Clock inverter count disagrees with OpenROAD")
     for column, group in classes.items():
         if totals[column] != int(metrics["design__instance__count__class:" + group]):
             raise ValueError(f"{column} count disagrees with OpenROAD")

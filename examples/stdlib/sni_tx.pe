@@ -1,0 +1,4 @@
+protocol sni_tx {
+    clock 60MHz;
+    use ethernet.tx(phy=sni, length=60);
+}

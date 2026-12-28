@@ -1,0 +1,4 @@
+protocol pulse_meter {
+    clock 60MHz;
+    use custom.pulse_meter(pin=P0, minimum=3cycles);
+}

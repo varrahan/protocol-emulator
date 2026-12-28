@@ -1,0 +1,10 @@
+protocol Mixed {
+    clock 60MHz;
+    output TX = P2;
+    output DATA = P1;
+    budget 169cycles;
+    loop {
+        uart.send(TX, 0x96, 6000000);
+        custom.pulses(DATA, 0xa5, 8cycles, 2cycles, 5cycles);
+    }
+}

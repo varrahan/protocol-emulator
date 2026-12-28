@@ -74,6 +74,8 @@ class TrimClocks(OpenROADStep):
     def run(self, state_in, **kwargs):
         self.prepare_plan(state_in[DesignFormat.NETLIST], self.step_dir)
         views, metrics = super().run(state_in, **kwargs)
+        check_launch(Path(state_in[DesignFormat.NETLIST]).read_text(),
+                     Path(views[DesignFormat.NETLIST]).read_text())
         if clock_route(state_in[DesignFormat.DEF]) != clock_route(views[DesignFormat.DEF]):
             raise ValueError("Primary route changed while trimming clock drivers")
         return views, metrics

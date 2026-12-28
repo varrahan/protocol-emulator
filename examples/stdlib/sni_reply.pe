@@ -1,0 +1,4 @@
+protocol sni_reply {
+    clock 60MHz;
+    use ethernet.reply(local=0x020000000001, remote=0x020000000002, response=0x504f4e47);
+}

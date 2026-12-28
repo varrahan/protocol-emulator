@@ -1,0 +1,4 @@
+protocol spi_accumulator {
+    clock 60MHz;
+    use spi.accumulator(timeout=1ms);
+}

@@ -1,6 +1,27 @@
-# IHP physical design for revision 3
+# IHP physical design
 
-For the latest revision 4 layout, see [split SRAM results](sram-banks.md).
+## Combined revision 5 design
+
+The active 6 × 4 configuration keeps the revision 5 FIFO routes, four
+SRAM banks, clock gates and reset tie sharing. It adds the falling-edge
+SNI outputs and checks both rails after stripe extension and final routing.
+The SNI clock taps are selected by register and packet gate. Timing reports
+drive the data buffer and hold repair plans. Earlier netlists used specific
+cell IDs, fixed placement sites and clock clusters for additional tuning.
+Those steps are excluded from this build. The prior signoff limits still
+apply. Run `make verify` and repeat the SNI timing sweep before using the
+new layout for fabrication.
+
+The [revision 5 measurements](revision5-margin.md) predate the SNI change.
+The [SNI measurements](sni-gds.md) use the separate 8 × 4 build.
+
+## Earlier builds
+
+For the revision 4 layout, see [split SRAM results](sram-banks.md)
+and [power-grid checks](sni-grid.md). The verification sequence and
+marker counts below describe the earlier two-macro build.
+
+## Revision 3
 
 The 8 × 4 tile outline is 1724.16 × 710.64 µm. This local WSL build
 targets `ttihp27a` on `ihp-sg13cmos5l` using LibreLane 3.1.0rc1.

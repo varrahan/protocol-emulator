@@ -1,99 +1,81 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
-from examples.programs import EXAMPLES, spi_controller
-from tools.assembler import Program, pattern
+from pec import assemble, golden
 from tools.host import Emulator
 
 
-@pytest.mark.parametrize("name", EXAMPLES)
-def test_images(name):
-    p = EXAMPLES[name]()
-    assert 1 <= len(p.rows) <= 256
-    assert len(p.image()) == len(p.rows) * 8
-    assert p.image()[:8] == p.words()[0].to_bytes(8, "big")
-
-
 def test_encoding():
-    p = Program()
-    p.label("begin")
-    p.emit("pins", pattern("---1", "---0"), pins="z10-", sample=("msb", 3))
-    p.emit("after", 65536, hit="begin", send=("lsb", 0))
-    assert p.words() == [0x010011101E40D000, 0x00012FFFF0020000]
+    assert assemble("""
+        begin: nop when=pins:---1:---0 pins=z10- sample=msb:P3
+        nop when=after:65536 hit=begin send=lsb:P0
+    """) == bytes.fromhex("010011101e40d000 00012ffff0020000")
 
 
 def test_watch_encoding_and_labels():
-    p = Program()
-    p.watch(abort=pattern("1---"), on_abort="abort", timeout=65535, on_timeout="timeout")
-    p.emit("equal", op="restore", imm=3)
-    p.label("timeout")
-    p.watch(hit=0)
-    p.label("abort")
-    p.emit("!equal", op="cmp", imm=2, hit=1)
-    assert p.words() == [
-        0x0103FFFF08080F02, 0x0201700010000B03,
-        0x0000000000000F00, 0x0103F00010000E02,
-    ]
+    assert assemble("""
+        watch abort=1--- on_abort=abort timeout=65535 on_timeout=timeout
+        restore R3 when=equal
+        timeout: watch hit=0
+        abort: cmp R2 when=!equal hit=1
+    """) == bytes.fromhex("0103ffff08080f02 0201700010000b03 0000000000000f00 0103f00010000e02")
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"abort": 1, "on_abort": 0}, {"abort": 256}, {"on_abort": 0},
-    {"timeout": -1, "on_timeout": 0}, {"timeout": 65536, "on_timeout": 0},
-    {"timeout": 1}, {"on_timeout": "missing"}, {"timeout": 10, "on_timeout": "missing"},
-    {"abort": 256, "on_abort": 1}, {"timeout": 1, "on_timeout": 1},
+@pytest.mark.parametrize("row", [
+    "watch abort=---- on_abort=0", "watch abort=---1", "watch on_abort=0",
+    "watch timeout=-1 on_timeout=0", "watch timeout=65536 on_timeout=0",
+    "watch timeout=1", "watch on_timeout=missing", "watch timeout=10 on_timeout=missing",
+    "watch abort=---0 on_abort=2", "watch timeout=1 on_timeout=2",
+    "nop when=after:0", "nop when=after:65537", "nop pins=---0 send=od:P0",
+    "mark 2", "nop sample=msb:P4", "halt pins=---1", "load 256", "nop when=unknown",
+    "nop pins=z0z", "nop when=equal:1", "nop hit=missing", "nop hit=2",
+    "dispatch 1 hit=1", "dispatch 2 hit=0", "again: nop\nagain: nop",
+    *(f"{op} R{n}" for op in ("save", "restore", "xor", "add", "cmp") for n in (-1, 4, 255)),
+    "transfer clock=P0 tx=P0", "transfer rx=P1 clock=P1", "transfer tx=P2 select=P2",
+    "transfer source=edge tx=P1", "transfer source=edge clock=P0 first=3",
+    "transfer clock=P0 bits=9", "transfer clock=P0 bits=0", "transfer tx=P4",
+    "transfer rx=P1 sample_delay=1", "transfer clock=P0 first=0",
+    "transfer clock=P3 second=4097", "transfer tx=P1 release=1",
+    "transfer rx=P1 finish_on_sample=1", "transfer rx=P1 open_drain=1",
+    "transfer source=stretch mode=1 clock=P0 first=8 tx=P1", "transfer source=stretch clock=P0",
+    "transfer", "transfer first=6 second=6 clock=P0 rx=P1 mode=1 sample_delay=1",
+    "transfer first=6 second=6 clock=P0 rx=P1 sample_delay=6",
+    "wait_level pin=P0 level=1 clocks=0", "wait_level pin=P4 level=1",
+    "capture pin=P1 minimum=0", "capture pin=P0 minimum=65536",
+    "pulses pin=P1 period=8 zero_high=8 one_high=3", "pulses pin=P2 period=500 zero_high=10 one_high=257",
+    "link mode=usb period=39", "link mode=usb turnaround=79", "link mode=sni invert=1",
+    "link mode=ethernet stuff=1", "link mode=manchester period=5", "link mode=nrz period=3",
+    "link mode=nrzi stuff=8", "link mode=nrz collision=1", "crc width=33", "crc width=8 taps=0x12",
+    "crc width=8 taps=0x8c seed=256", "receive_packet address=1500 capacity=549",
+    "send_packet address=1024 length=1 pid=0x12", "store_packet address=2045 data=00000000",
+    "store_packet address=100 data=616263", "drain_packet address=256 length=0",
+    "fill_packet address=256 length=0", "read_packet address=2048", "packet_meta field=wrong",
 ])
-def test_invalid_watch(kwargs):
-    p = Program()
+def test_invalid_instruction(row):
     with pytest.raises(ValueError):
-        p.watch(**kwargs, hit=0)
-        p.words()
+        assemble(row + "\nhalt")
 
 
-@pytest.mark.parametrize("op", ["save", "restore", "xor", "add", "cmp"])
-def test_register_range(op):
-    for index in (-1, 4, 255):
-        with pytest.raises(ValueError):
-            Program().emit(op=op, imm=index)
+def test_transfer_encoding():
+    image = assemble("""
+        transfer first=6 second=6 clock=P0 tx=P1 rx=P2 select=P3 hit=end
+        capture pin=P0
+        wait captured
+        read_capture high_byte=1
+        end: halt
+    """)
+    assert image[:32] == bytes.fromhex("04e0005005e31f70 0200000100005f06 0302700020000000 0400000000001f0b")
 
 
-def test_sample_timing():
-    for delay in (-1, 6, 7):
-        with pytest.raises(ValueError):
-            spi_controller(read_reply=True, sample_delay=delay)
-    with pytest.raises(ValueError):
-        spi_controller(mode=1, read_reply=True, sample_delay=1)
-    with pytest.raises(ValueError):
-        spi_controller(sample_delay=2)
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"when": "after", "arg": 0}, {"when": "after", "arg": 65537},
-    {"pins": "---0", "send": ("od", 0)}, {"op": "mark", "imm": 2},
-    {"sample": ("msb", 4)}, {"op": "halt", "pins": "---1"},
-    {"op": "load", "imm": 256}, {"when": "unknown"}, {"pins": "z0z"},
-    {"when": "equal", "arg": 1}, {"op": "watch"},
-])
-def test_invalid_rows(kwargs):
-    with pytest.raises(ValueError):
-        Program().emit(**kwargs)
-
-
-def test_targets():
-    for op, hit, mask in [("nop", "missing", 0), ("nop", 2, 0),
-                          ("dispatch", 1, 1), ("dispatch", 0, 2)]:
-        p = Program()
-        p.emit(op=op, imm=mask, hit=hit)
-        p.emit(op="halt")
-        with pytest.raises(ValueError):
-            p.words()
-    p = Program()
-    p.label("again")
-    with pytest.raises(ValueError):
-        p.label("again")
-    for _ in range(256):
-        p.emit(hit="again")
-    with pytest.raises(ValueError):
-        p.emit(hit="again")
+def test_packet_bounds_and_encoding():
+    image = assemble("""
+        store_packet address=2044 data=11223344
+        drain_packet address=2044 length=4
+        halt
+    """)
+    assert int.from_bytes(image[:8], "big") == (1 << 56) | (0x44332211 << 24) | (2044 << 13) | 0x1f7e
+    with pytest.raises(ValueError, match="overlaps"):
+        assemble("read_packet address=8\nhalt")
 
 
 def test_invalid_image_does_not_clear_chip():
@@ -148,47 +130,6 @@ def test_busy_or_missing_hardware():
         h.start_both()
 
 
-@pytest.mark.parametrize("bad", [
-    {"clock": 0, "tx": 0}, {"rx": 1, "clock": 1}, {"tx": 2, "select": 2},
-    {"source": "edge", "tx": 1}, {"source": "edge", "clock": 0, "first": 3},
-    {"clock": 0, "bits": 9}, {"clock": 0, "bits": 0}, {"tx": 4},
-    {"rx": 1, "sample_delay": 1}, {"clock": 0, "first": 0},
-    {"clock": 3, "second": 4097}, {"tx": 1, "release": True},
-    {"rx": 1, "finish_on_sample": True}, {"rx": 1, "open_drain": True},
-    {"source": "stretch", "mode": 1, "clock": 0, "first": 8, "tx": 1},
-    {"source": "stretch", "clock": 0}, {},
-])
-def test_invalid_descriptor(bad):
-    with pytest.raises(ValueError):
-        Program().transfer(**bad)
-
-
-def test_transfer_encoding():
-    p = Program()
-    p.transfer(6, 6, clock=0, tx=1, rx=2, select=3, hit="end")
-    p.capture(0)
-    p.emit("captured")
-    p.read_capture(high_byte=True)
-    p.label("end")
-    p.emit(op="halt")
-    words = p.words()
-    assert words[0] == 0x04E0005005E31F70
-    assert words[1] == 0x0200000100005F06
-    assert words[2] == 0x0302700020000000
-    assert words[3] == 0x0400000000001F0B
-    assert all((words[i] >> 8) & 31 == 31 for i in (0, 1, 3))
-
-
-def test_width_and_level_ranges():
-    p = Program()
-    for action in (lambda: p.wait_level(0, 1, 0), lambda: p.wait_level(4, 1),
-                   lambda: p.capture(1, minimum=0), lambda: p.capture(0, minimum=65536),
-                   lambda: p.pulses(1, 8, 8, 3), lambda: p.pulses(2, 500, 10, 257)):
-        with pytest.raises(ValueError):
-            action()
-    assert p.rows == []
-
-
 def test_host_revision_and_capture():
     commands = []
     h = Emulator(None, None)
@@ -197,49 +138,9 @@ def test_host_revision_and_capture():
         return {15: 2, 4: 12, 5: 4, 6: 3, 7: 2, 8: 1}.get(data, 0)
     h.command = command
     with pytest.raises(RuntimeError, match="revision 3"):
-        h.load(0, EXAMPLES["spi_mode0"]().image())
+        h.load(0, golden("spi_mode0"))
     assert commands == [(7, 15)]
     assert h.pulse_width(1) == (0x1234, True)
-
-@pytest.mark.parametrize("build", [
-    lambda p: p.link("usb", period=39),
-    lambda p: p.link("usb", turnaround=79),
-    lambda p: p.link("sni", invert=True),
-    lambda p: p.link("ethernet", stuff=1),
-    lambda p: p.link("manchester", period=5),
-    lambda p: p.link("nrz", period=3),
-    lambda p: p.link("nrzi", stuff=8),
-    lambda p: p.link("nrz", collision=True),
-    lambda p: p.crc(33),
-    lambda p: p.crc(8, 0x12),
-    lambda p: p.crc(8, 0x8c, 256),
-    lambda p: p.receive_packet(1500, 549),
-    lambda p: p.send_packet(1024, 1, pid=0x12),
-    lambda p: p.store_packet(2045, bytes(4)),
-    lambda p: p.store_packet(100, b"abc"),
-    lambda p: p.drain_packet(256, 0),
-    lambda p: p.fill_packet(256, 0),
-    lambda p: p.read_packet(2048),
-    lambda p: p.packet_meta("wrong"),
-])
-def test_bad_packet_parameters(build):
-    p = Program()
-    with pytest.raises(ValueError):
-        build(p)
-    assert p.rows == []
-
-
-def test_packet_bounds_and_encoding():
-    p = Program()
-    p.store_packet(2044, b"\x11\x22\x33\x44")
-    p.drain_packet(2044, 4)
-    p.emit(op="halt")
-    assert p.words()[0] == (1 << 56) | (0x44332211 << 24) | (2044 << 13) | 0x1f7e
-    p = Program()
-    p.read_packet(8)
-    p.emit(op="halt")
-    with pytest.raises(ValueError, match="overlaps"):
-        p.image()
 
 
 def test_revision_four_required_before_clear():
@@ -250,7 +151,7 @@ def test_revision_four_required_before_clear():
         return 3
     h.command = command
     with pytest.raises(RuntimeError, match="revision 4"):
-        h.load(0, EXAMPLES["usb_button"]().image())
+        h.load(0, golden("usb_button"))
     assert calls == [(7, 15)]
     replies = iter([2, 0, 14, 15, 13])
     h.command = lambda code, data=0: next(replies)

@@ -7,7 +7,8 @@ https://github.com/kdp1965/ihp-um-janestreet-prism.
 
 LibreLane loads this file automatically, as it imports any librelane_plugin_*
 module from the directory it runs in (the repository root). The "meta" block
-in src/config.json runs the step right after OpenROAD.GeneratePDN.
+in src/config.json extends the grid right after OpenROAD.GeneratePDN,
+checks it before placement and checks the finished route again after fill.
 """
 import os
 from decimal import Decimal
@@ -15,6 +16,9 @@ from decimal import Decimal
 from librelane.config import Variable
 from librelane.steps import Step
 from librelane.steps.odb import OdbpyStep
+from librelane.steps.openroad import OpenROADStep
+
+from scripts.power_grid import grid_metrics
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -52,3 +56,28 @@ class ExportPowerPins(OdbpyStep):
 
     def get_script_path(self):
         return os.path.join(HERE, "odb_power_ports.py")
+
+
+class _VerifyGrid(OpenROADStep):
+    # This check must not rewrite the ODB or regenerate the netlist.
+    outputs = []
+
+    def get_script_path(self):
+        return os.path.join(HERE, "scripts", "power_grid.tcl")
+
+    def run(self, state_in, **kwargs):
+        views, metrics = super().run(state_in, **kwargs)
+        metrics.update(grid_metrics(self.get_log_path(), state_in.metrics))
+        return views, metrics
+
+
+@Step.factory.register()
+class CheckExtendedGrid(_VerifyGrid):
+    id = "Project.CheckExtendedGrid"
+    name = "Check Supply Continuity After SRAM Stripe Extension"
+
+
+@Step.factory.register()
+class CheckRoutedGrid(_VerifyGrid):
+    id = "Project.CheckRoutedGrid"
+    name = "Check Supply Continuity After Routing and Fill"

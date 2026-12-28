@@ -1,0 +1,4 @@
+protocol ether_echo {
+    clock 60MHz;
+    use ethernet.echo(ethertype=0x88b5);
+}

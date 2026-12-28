@@ -122,14 +122,35 @@ module packet_engine (
     wire [7:0] half_period = period >> 1;
     wire [7:0] reload = period-1'b1;
 
+    // The two-stage synchronizer and pin history settle on the rising edge.
+    // Launch SNI halfway to the next rising edge, before the serializer
+    // consumes the same tick and advances the shifter and CRC. Keep both
+    // pins registered through the entire bit, including the final FCS bit.
+    reg sni_enable, sni_data;
+    wire sni_tx = external_clock && state==EMIT;
+    always @(negedge clk) begin
+        if (!sni_tx || reset || cancel || (collision_check && pins[3]) ||
+            (rising && phase==STOP)) begin
+            sni_enable <= 0;
+            sni_data <= 0;
+        end else if (rising) begin
+            sni_enable <= 1;
+            sni_data <= wire_bit ^ invert_line;
+        end
+    end
+
     // A Pmod transceiver supplies the electrical interface. P2 is TX enable
     // in USB and SNI modes. A board pull-down is required on a released EN.
-    assign owner = (state==EMIT && launched) || state==EOP || state==TAIL;
-    assign oe = !owner ? 4'd0 : usb ? 4'b0111 : external_clock ? 4'b0110 : 4'b0011;
+    // Select the packet driver before the first external tick. Only TXD and
+    // TX_EN depend on the falling-edge registers, including their release.
+    assign owner = (state==EMIT && (external_clock || launched)) ||
+                   state==EOP || state==TAIL;
+    assign oe = !owner ? 4'd0 : usb ? 4'b0111 :
+        external_clock ? {1'b0,sni_enable,sni_enable,1'b0} : 4'b0011;
     wire line = level ^ invert_line;
     assign drive = !owner ? 4'd0 :
         usb ? {2'b01, state!=EOP && !level, level} :
-        external_clock ? {2'b01,line,1'b0} : {2'b00,1'b1,line};
+        external_clock ? {1'b0,sni_enable,sni_data,1'b0} : {2'b00,1'b1,line};
 
     // All inputs have already passed through two synchronizer flops. A
     // Manchester midpoint has a transition every bit. Boundary transitions

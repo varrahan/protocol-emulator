@@ -2,7 +2,7 @@
 """Check the packet field clocks in RTL and the flattened IHP netlist."""
 import cocotb
 from cocotb.triggers import RisingEdge
-from test import Board, Program
+from test import Board
 
 
 @cocotb.test()
@@ -45,14 +45,13 @@ async def packet_field_clocks(dut):
     tasks = [cocotb.start_soon(record(i, name)) for i in range(2) for name in fields]
     for lane in range(2):
         words = (0xedb88320, 0x12345678 + lane, 0xa55ac33c, 0xdebb20e3)
-        program = Program()
-        program.crc(32, *words)
+        program = [f"crc width=32 taps={words[0]} seed={words[1]} xorout={words[2]} residue={words[3]}"]
         # The next descriptor issues with two ticks left. Timeout coincides
         # with DECODE and must suppress the write to the selected field.
-        program.watch(timeout=2, on_timeout="finished")
-        program.crc(32, 0x80000001)
-        program.label("finished")
-        program.emit(op="halt")
+        program.append("watch timeout=2 on_timeout=finished")
+        program.append("crc width=32 taps=0x80000001")
+        program.append("finished:")
+        program.append("halt")
         await board.load(lane, program)
         assert contents(lane) == (0,) * 4
         for events in pulses:
@@ -156,15 +155,16 @@ async def split_sram_clocks(dut):
         base = [2039, 2035]
         data = [bytes.fromhex("83d6c157be024519"), bytes.fromhex("c10d5fa869b4e327")]
         for i in range(2):
-            p = Program()
-            p.store_packet(base[i], data[i][:4])
-            p.store_packet(2044, data[i][4:])
-            p.drain_packet(base[i], 4)
-            p.drain_packet(2044, 4)
-            p.emit(op="halt")
+            p = [
+                f"store_packet address={base[i]} data={data[i][:4].hex()}",
+                f"store_packet address=2044 data={data[i][4:].hex()}",
+                f"drain_packet address={base[i]} length=4",
+                "drain_packet address=2044 length=4",
+                "halt",
+            ]
             await board.load(i, p)
             assert list(traces[i].values()) == [
-                {0: (j, 1), 1: (j, 1)} for j in range(len(p.rows))]
+                {0: (j, 1), 1: (j, 1)} for j in range(len(p))]
             traces[i].clear()
         await board.command(1, 3)
         await board.cycles(180)

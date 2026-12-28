@@ -10,6 +10,8 @@ from scripts.hold_eco import check_clock_edits, check_selection, clock_route, wr
 from scripts.hold_eco import check_padding, check_setup_drivers
 from scripts.hold_recovery import LOCKED, RESIZE, SITES, verify_recovery, write_locks, write_recovery
 from scripts.select_holds import output_drivers, setup_drivers
+from scripts.hold_eco import check_margin
+from scripts.hold_margin import candidates, endpoints
 from scripts.select_holds import CELL, clears_guard, destinations, local_holds, one_per_destination, probe
 from scripts.tie_groups import check_groups, check_spacers, clusters, freed_sites, write_groups
 
@@ -417,6 +419,56 @@ def test_sram_setup_audit(tmp_path):
         check_setup_drivers(tmp_path, final, final)
 
 
+def test_post_trim_hold_screen():
+    report = """BEGIN min
+a/D (ff) 1 1 0.031534 (MET)
+b/A_DIN[6] (ram) 1 1 0.085082 (MET)
+c/D (ff) 1 1 0.120000 (MET)
+END min
+BEGIN max
+c/D (ff) 1 1 1.100000 (MET)
+b/A_DIN[6] (ram) 1 1 4.300000 (MET)
+a/D (ff) 1 1 5.000000 (MET)
+END max
+"""
+    fast = endpoints(report)
+    other = endpoints(report.replace("0.031534", "0.400000").replace("5.000000", "2.200000"))
+    assert list(candidates([fast, other, other])) == [
+        ("a/D", 0.031534, 2.2), ("b/A_DIN[6]", 0.085082, 4.3)]
+    with pytest.raises(ValueError, match="Mismatched"):
+        endpoints(report.replace("a/D", "b/D", 1))
+    with pytest.raises(ValueError, match="three corners"):
+        list(candidates([fast, other]))
+    for bad in (report.replace("5.000000", "1.999999"), report.replace("a/D", "gate/GATE")):
+        with pytest.raises(ValueError, match="Review short path"):
+            list(candidates([endpoints(bad)] * 3))
+
+
+def test_post_trim_hold_connection(tmp_path):
+    step = tmp_path / "02-project-padhold"
+    route = tmp_path / "01-project-routeclocks"
+    step.mkdir()
+    route.mkdir()
+    (step / "targets.txt").write_text("mem/A_DIN[6]\n")
+    (step / "added.txt").write_text("hold_margin_1\n")
+    (route / "chip.def").write_text(
+        "\nNETS 1 ;\n    - data ( mux X ) ( mem A_DIN[6] ) + USE SIGNAL ;\nEND NETS\n")
+    final = tmp_path / "final.def"
+    data = """
+NETS 2 ;
+    - data ( hold_margin_1 X ) ( mem A_DIN[6] ) + USE SIGNAL ;
+    - short ( mux X ) ( hold_margin_1 A ) + USE SIGNAL ;
+END NETS
+"""
+    final.write_text(data)
+    assert check_margin(tmp_path, final) == {"hold_margin_1"}
+    for bad in (data.replace("mux X", "other X"), data.replace("[6]", "[5]"),
+                data.replace("( mux X )", "( mux X ) ( reg D )")):
+        final.write_text(bad)
+        with pytest.raises(ValueError, match="ost-trim"):
+            check_margin(tmp_path, final)
+
+
 def test_clock_via_and_patch(tmp_path):
     path = tmp_path / "chip.def"
     text = """
@@ -461,6 +513,22 @@ END NETS
                           ("dst D )", "dst D ) ( dst2 D )"), ("src X", "PIN din")):
         path.write_text(text.replace(before, after))
         assert not local_holds(path)
+
+
+def test_sni_setup_buffer_selection():
+    from scripts.select_holds import launch_buffers
+    report = """
+    0.520012    5.1222 ^ fanout2/X (sg13cmos5l_buf_1)
+    0.347654    8.2442 v fanout3/X (sg13cmos5l_buf_2)
+    0.520012    5.1222 ^ fanout4/X (sg13cmos5l_buf_1)
+    0.273432    8.2442 v fanout5/X (sg13cmos5l_buf_1)
+    0.527612    2.1300 ^ clkbuf_1/X (sg13cmos5l_buf_1)
+    """
+    layout = "\n".join(f"    - {name} cell + PLACED ( {x} 3780 ) N ;"
+                       for name, x in (("fanout2", 0), ("fanout3", 2400),
+                                       ("fanout4", 6240), ("fanout5", 8160),
+                                       ("clkbuf_1", 12000), ("end", 16000)))
+    assert launch_buffers([report], layout) == {"fanout2": 1, "fanout3": 2}
 
 
 def test_estimate_excludes_clock_and_memory():
@@ -547,7 +615,7 @@ def test_packet_bank_ownership():
     for n in range(2):
         parent = f"lane{n}.packet_gate"
         parents[parent] = "core_gate"
-        assert list(flops.values()).count(parent) == 23
+        assert list(flops.values()).count(parent) == 25
         for name, bits in (("setup", 104), ("bytes", 73), ("report", 59), ("symbol", 76),
                            ("count", 11)):
             gate = f"lane{n}.stream.{name}_gate"
