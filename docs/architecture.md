@@ -131,7 +131,27 @@ below are per lane after synthesis.
 | Bytes | 73 | Decode, SRAM access or read response, receive-byte advance |
 | Report | 59 | Issue, decode, check, GET, validation, collision, PID completion, turnaround or USB SE0 timing |
 | Symbol | 76 | Decode, check, transmit tick, receive sample or gap tick |
-| Parent | 23 | Every active packet cycle, including line timing and edge detection |
+| Parent | 25 | Every active packet cycle, including line timing, edge detection and SNI launch |
+
+Two parent registers per lane launch SNI TX data and enable on the falling
+edge. This leaves half a cycle for the synchronized TX tick and bit selection
+to settle. The shifter and CRC still advance on the following rising edge.
+The clock checks trace the four inverted clock paths to their packet gates.
+
+The [TX launch optimization](../scripts/sni_launch.tcl) connects each
+launch inverter directly to its lane's gated packet clock, ahead of the
+register balancing buffers. This gives the output paths more time, at the
+cost of a shorter path budget into the falling-edge registers. Local
+copies of the cancellation logic, earlier buffer taps and stronger
+drivers let both lanes meet the shorter budget. On lane 0 the
+[TX_EN output-enable selector](../scripts/sni_mux.tcl) uses one IHP mux.
+The decomposed selector could briefly drive the pin as the packet engine
+took ownership, even with both enable inputs low.
+
+After routing these changes the flow [measures hold again](sni-hold.md)
+on the extracted clock tree. It adds delay on selected single-load data
+inputs, preserving the launch registers, clock gates and serialization
+timing. The final 110 ps hold check covers all timed endpoints.
 
 The report bank includes `cooldown` and `zero_time`. A nonzero cooldown
 opens its gate even on cancellation, so an abort can clear it. The
@@ -262,7 +282,7 @@ bytes and use the space predicate when the external protocol permits waiting.
 
 ## Rule format
 
-Each row occupies eight bytes, big-endian. See the [assembler](../tools/assembler.py).
+Each row occupies eight bytes, big-endian. See the [assembler](assembly.md).
 A match commits the actions and normally branches to hit. A miss changes
 only control flow and age. The assembler defaults hit to the next row and
 miss to the current row. All addresses must be inside the loaded image.
@@ -294,7 +314,7 @@ miss to the current row. All addresses must be inside the loaded image.
 Masked equality is `((input ^ value) & mask) == 0`. The assembler accepts
 `!` before a predicate to invert it. Pin strings run P3 to P0. A dash ignores
 an input or leaves an output unchanged. Use `z` to release an output.
-`pattern("---1", "---0")` detects a P0 rising edge.
+`when=pins:---1:---0` detects a P0 rising edge.
 
 Age starts at zero, increments on a timed self-looping miss, saturates at 65535
 and resets on a hit or a change of row. The assembler encodes `after(N)` as
@@ -329,16 +349,16 @@ and dispatch mask bits. Halt ignores other actions. An out-of-image successor,
 empty pull or full push without a concurrent pop
 stops with fault before the row can apply its outputs.
 
-Each channel has four private byte registers. Set `imm=0` through `imm=3`
-to select one. For example, `p.emit(op="add", imm=2)` updates R2 and
-`p.emit(op="restore", imm=2)` prepares it for transmission. A matched
+Each channel has four private byte registers. Select one with `R0` through
+`R3`. For example, `add R2` updates R2 and `restore R2` prepares it for
+transmission. A matched
 `cmp` updates the persistent equality flag on the clock edge. Branch on
-`"equal"` or `"!equal"` from the next row onward. Arithmetic leaves that
+`when=equal` or `when=!equal` from the next row onward. Arithmetic leaves that
 flag unchanged.
 
 ## Parallel event matching
 
-`p.watch()` programs two independent guards. The pin guard compares the
+`watch` programs two independent guards. The pin guard compares the
 same eight synchronized current and previous input bits as the pins predicate.
 The independent deadline counts down across hits, misses and branches.
 Once armed, both run alongside the normal row every clock.
@@ -364,23 +384,16 @@ faults before any action. Independent host transactions still complete.
 Both guards disarm together on an event, halt or fault. The cause persists
 until another WATCH, stop, start, clear or reset. An event preserves the
 shifters, counter, equality flag, registers and FIFO contents. Use an empty
-`p.watch()` to disarm explicitly before starting the next phase. New
+`watch` to disarm explicitly before starting the next phase. New
 conditions are checked from the next clock, with no queue of pending edges.
 
-```python
-from tools.assembler import Program, pattern
-
-p = Program()
-p.watch(abort=pattern("1---"), on_abort="cancel", timeout=600,
-        on_timeout="late")
-p.emit("pins", pattern("---1", "---0"), sample=("msb", 1))
-p.watch()
-p.emit(op="push")
-p.label("cancel")
-p.emit(op="halt")
-p.label("late")
-p.emit(op="mark", imm=1, hit="late")
-image = p.image()
+```asm
+watch abort=1--- on_abort=cancel timeout=600 on_timeout=late
+nop when=pins:---1:---0 sample=msb:P1
+watch
+push
+cancel: halt
+late: mark 1 hit=late
 ```
 
 This waits for a rising P0 to sample P1. P3 high aborts. At 60 MHz the
@@ -389,19 +402,15 @@ entire protected sequence must finish before expiry.
 
 ## Example of a timed rule sequence
 
-```python
-from tools.assembler import Program, pattern
-
-p = Program()
-p.emit("pins", pattern("---1", "---0"), pins="--1-")
-p.emit("after", 6, pins="--0-", hit=0)
-image = p.image()
+```asm
+nop when=pins:---1:---0 pins=--1-
+nop when=after:6 pins=--0- hit=0
 ```
 
 This emits a six-cycle pulse on P1 when P0 rises. The first two rows occupy
 16 bytes. While waiting for the pulse to finish, the channel ignores new edges.
-For conditional responses see `spi_responder()` in
-[the program library](../examples/programs.py). It tests the upper six
+For conditional responses see the
+[SPI responder](../examples/spi_responder.pe). It tests the upper six
 opcode bits, uses the lower two to index four actions and serializes the
 chosen reply without host intervention.
 
@@ -488,15 +497,11 @@ Reinitialize them as needed in the handler. A host stop, reset or clear
 cancels the operation. A program using an external clock or a qualified
 level can wait indefinitely without a deadline.
 
-```python
-from tools.assembler import Program
-
-p = Program()
-p.emit(pins="1z00")
-p.emit("tx", op="pull")
-p.transfer(6, 6, clock=0, tx=1, rx=2, select=3)
-p.emit("after", 6, pins="1---", op="push", hit=1)
-image = p.image()
+```asm
+nop pins=1z00
+ready: pull when=tx
+transfer first=6 second=6 clock=P0 tx=P1 rx=P2 select=P3
+push when=after:6 pins=1--- hit=ready
 ```
 
 ### Pulse capture
@@ -522,17 +527,13 @@ timeout, halt and fault cancel an in-progress capture and preserve any
 already valid result. The interrupting clock does not count a new sample.
 There is no queue for later pulses.
 
-```python
-from tools.assembler import Program
-
-p = Program()
-p.wait_level(0, 0, clocks=3)
-p.capture(0, minimum=3)
-p.emit("captured")
-p.read_capture()
-p.emit(op="push")
-p.read_capture(high_byte=True)
-p.emit(op="push")
-p.emit(op="halt")
-image = p.image()
+```asm
+wait_level pin=P0 level=0 clocks=3
+capture pin=P0 minimum=3
+wait captured
+read_capture
+push
+read_capture high_byte=1
+push
+halt
 ```

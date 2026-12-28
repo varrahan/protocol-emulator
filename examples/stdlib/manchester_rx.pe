@@ -1,0 +1,4 @@
+protocol manchester_rx {
+    clock 60MHz;
+    use ethernet.rx(phy=manchester, capacity=1518);
+}

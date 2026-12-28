@@ -7,19 +7,24 @@ from pathlib import Path
 
 from clock_inventory import inventory
 from clock_trim import read_tree, verify
-from hold_eco import check_eco
+from hold_eco import GUARD_NS, check_eco
+from power_grid import check_grid_reports
+from sni_launch import check_launch
 
 
 def check_clock_buffers(run):
     """Independently reconstruct the allowed trim from the post-hold netlist."""
     original, = run.glob("*-project-routepruned/*.nl.v")
     final, = (run / "final/nl").glob("*.nl.v")
-    sizes = verify(read_tree(original.read_text()), read_tree(final.read_text()))
+    before, after = original.read_text(), final.read_text()
+    check_launch(before, after)
+    sizes = verify(read_tree(before), read_tree(after), launch_eco=True)
     physical = inventory(run)["total"]
-    for drive in (1, 2, 8):
+    for drive in (1, 2, 4, 8):
         if physical[f"x{drive}"] != sizes[f"buf_{drive}"]:
             raise ValueError(f"Clock tree x{drive} count differs between DEF and netlist")
     print(f"Verified clock trim and sink connections. {physical['x8']} x8, "
+          f"{physical['x4']} x4, "
           f"{physical['x2']} x2, {physical['x1']} x1 clock buffers including dummy loads.")
 
 
@@ -33,13 +38,12 @@ if not required.issubset(corners):
     raise SystemExit(f"Missing required IHP corners: {required.difference(corners)}")
 if not 0 < float(config["CLOCK_PERIOD"]) <= 1000 / 60:
     raise SystemExit("Layout must target at least 60 MHz")
-report, = run.glob("*-openroad-irdropreport/irdrop.rpt")
-for rail in ("VPWR", "VGND"):
-    if f"All shapes on net {rail} are connected." not in report.read_text():
-        raise SystemExit(f"{report} did not confirm connectivity of {rail}")
+if not config["ERROR_ON_PDN_VIOLATIONS"]:
+    raise SystemExit("Power-grid violation enforcement disabled")
 
 with (run / "final/metrics.csv").open() as f:
     metrics = dict(csv.reader(f))
+check_grid_reports(run, metrics)
 
 electrical = (
     "design__max_slew_violation__count", "design__max_cap_violation__count",
@@ -70,8 +74,9 @@ for corner in corners:
             raise SystemExit(f"{corner} {name} = {metrics[name + suffix]}")
     for test in ("setup", "hold"):
         value = float(metrics[f"timing__{test}__ws" + suffix])
-        if not math.isfinite(value) or value < 0:
-            raise SystemExit(f"{corner} invalid {test} slack")
+        minimum = GUARD_NS if test == "hold" else 0
+        if not math.isfinite(value) or value < minimum:
+            raise SystemExit(f"{corner} invalid {test} slack {value} ns, minimum {minimum} ns")
         print(f"{corner} worst {test} slack = {value:.4f} ns")
 print("Both rails connected. Routing, antenna, overlap, LVS and timing checks passed.")
 print("Run make precheck for full KLayout DRC.")

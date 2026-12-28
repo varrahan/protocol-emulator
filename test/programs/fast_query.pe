@@ -1,0 +1,4 @@
+protocol FastQuery {
+    clock 60MHz;
+    use spi.query(half=6cycles, sample_delay=2cycles);
+}

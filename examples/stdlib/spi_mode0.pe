@@ -1,0 +1,4 @@
+protocol spi_mode0 {
+    clock 60MHz;
+    use spi.controller(mode=0, half=6cycles);
+}

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Reroute only nets incident to the selected clock changes.
+# Reroute changed clock nets and any data net overloaded by new diodes.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+source [file join [file dirname [info script]] diode_loads.tcl]
+source [file join [file dirname [info script]] sni_mux.tcl]
 read_current_odb
 set block [ord::get_db_block]
 set x1 [[ord::get_db] findMaster sg13cmos5l_buf_1]
@@ -45,6 +47,23 @@ foreach name [filelist resize.txt] {
     if {[[$cell getMaster] getName] ne "sg13cmos5l_buf_1"} {error "Not swapped $name"}
     puts "Downsized clock $name"
 }
+foreach {name root} [filelist launch_taps.txt] {
+    set inv [$block findInst $name]
+    if {![string match sg13cmos5l_inv_* [[$inv getMaster] getName]]} {
+        error "Expected launch clock inverter $name"
+    }
+    set input [$inv findITerm A]
+    set target [[[buf $block $root] findITerm X] getNet]
+    clearwire [$input getNet]
+    clearwire $target
+    $input disconnect
+    $input connect $target
+    puts "Connected SNI launch inverter $name to $root"
+}
+map_sni_oe $block
+source [file join [file dirname [info script]] sni_launch.tcl]
+sni_launch::run $block
+split_diode_loads $block 1
 global_route -end_incremental -allow_congestion
 check_placement -verbose
 write_views

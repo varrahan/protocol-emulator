@@ -1,6 +1,11 @@
 # Makefile
 # See https://docs.cocotb.org/en/stable/quickstart.html for more info
 
+# Direct simulator invocations share the top-level cleanup guard.
+ifneq ($(shell flock -s .. true && echo ready),ready)
+$(error Could not lock the project directory)
+endif
+
 # defaults
 SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
@@ -54,11 +59,20 @@ TOPLEVEL = tb
 # List test modules to run, separated by commas and without the .py suffix:
 COCOTB_TEST_MODULES = test,packet_checks,field_checks
 ifneq ($(GATES),yes)
-COCOTB_TEST_MODULES = test,packet_checks,field_checks,power_checks
+COCOTB_TEST_MODULES = test,packet_checks,field_checks,power_checks,simulator_checks
+endif
+
+# Also support running make directly here, without a prior top-level build.
+ifneq ($(PROGRAMS_READY),1)
+CUSTOM_SIM_DEPS += rtl-programs
 endif
 
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+.PHONY: rtl-programs
+rtl-programs:
+	$(MAKE) -C .. rtl-programs
 
 # Icarus ignores the timing checks that drive delayed_CLK and delayed_D.
 # Use a local zero-delay view of the same IHP gates and UDPs for simulation.

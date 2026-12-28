@@ -1,0 +1,4 @@
+protocol uart_tx {
+    clock 60MHz;
+    use uart.tx(baud=115200, pin=P0);
+}

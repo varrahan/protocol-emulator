@@ -1,0 +1,5 @@
+protocol raw_rx {
+    clock 60MHz;
+    use custom.rx(coding=nrzi, period=12cycles, sync=0x96, stuff=3,
+                  width=8, taps=0x8c, seed=0x5a, capacity=6);
+}

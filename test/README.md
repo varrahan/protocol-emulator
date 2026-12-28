@@ -1,15 +1,44 @@
 # Verification
 
-In Ubuntu or WSL, run `make setup` then `make check` from the repository root.
+In Ubuntu or WSL, install Rust 1.75 or later and Cargo, then run `make setup`
+and `make check` from the repository root. Plain `make` builds `pec` and
+the library programs. Use `make test-rust test` for the binary comparisons
+and RTL simulations without the physical design checks.
+
 The [tool tests](test_tools.py) check image encoding, branch and dispatch
-bounds, input validation, timeouts and rejection. [cocotb](test.py) drives only
+bounds, input validation, timeouts and rejection. The [assembly tests](test_assembly.py)
+compare the SPI responder with its golden image,
+check other example images and exercise source diagnostics. The
+[compiler tests](test_compiler.py) reassemble the generated SPI source, compare
+the result with its golden image and cover timing, branches, register
+operations and diagnostics. The [optimizer tests](test_optimizer.py) compare
+optimized and original schedules, check register conflicts at guard exits,
+and exercise SRAM and timing limits. [cocotb](test.py) drives only
 the top-level pins at 16,666 ps per clock. It uses the IHP functional SRAM model
 in both RTL and gate simulations. The [clock trim tests](test_clock_trim.py)
 exercise the balancing chain selection, protected leaves, fanout limit and
 rejection of unintended clock changes.
 
+The [standard library tests](test_stdlib.py) check all 23 named
+[protocol sources](../examples/stdlib) and two additional raw packet examples.
+The raw examples use separately written assembly as references.
+The serial and packet RTL tests load the fresh `target/release/stdlib/*.bin`
+files through the host. Each named image must equal its [golden file](golden)
+before loading. The log identifies the file and channel after the loader's
+last-row readback succeeds. `make rtl-programs` also builds the handwritten
+protocols and [test fixtures](programs) under `target/release/rtl/`.
+
+The [simulator tests](test_simulator.py) cover binary execution, the debugger,
+input plans, VCD and HTML export. The RTL-only [differential tests](simulator_checks.py)
+compare Rust-built binaries in the RTL against the frozen images in
+the Python model. Run `make test COCOTB_TEST_FILTER=simulator_` to focus
+on the simulator comparisons. See [the test procedure](../docs/simulator.md#rtl-comparison).
+
 | Test | Observations |
 | --- | --- |
+| SPI simulator comparison | Compare both target engines after every clock across a partial command, full timeout, eight-command burst and all 256 command values |
+| Transfer simulator comparison | Compare timed sampling, clock stretching, pulse generation, pulse measurement, level wait, SRAM writes and reads, FIFO delivery and halt |
+| I²C tree simulator comparison | Check open-drain bits, STOP, both NACKs, bounded stretches, four stuck-clock cases and queued writes against the model on every clock |
 | Stopped wake-up | Toggle pins and inactive payload bits, check live debug, ACK timing and the first edge after single and simultaneous starts. Deselect and retry an invalid START |
 | Capture reset | Read all four width nibbles on each channel immediately after power-up reset and require zero before any program is loaded |
 | Host driver | Load the actual SPI image through the blocking Python driver, tie MOSI to MISO in the testbench, queue a byte and read it back |
@@ -25,11 +54,15 @@ rejection of unintended clock changes.
 | Paired channels | Check the exact cycle trace of counter, simultaneous start, marker propagation and halt |
 | Randomized parallel actions | Compare every drive bit and enable against a seeded bit-list model over 128 rows, including shifts, copy, load, waits and release |
 | UART | Send 8N1 at 521 clocks per bit while receiving at 520 clocks per bit, then clear one channel independently |
+| Inline library operations | Compare every driven clock of a 169-clock UART and pulse loop over two iterations |
+| Library USB NAK | Reject corrupt, misaddressed and non-IN tokens and check the EP0 handshake |
+| Library packet streams | Check the SNI transmit frame, then transmit and receive Manchester Ethernet and stuffed NRZI frames with independent encoders |
 | UART start validation | Reject low pulses of 1, 3, 180 and 259 clocks. Receive back-to-back bytes at four bit periods and halt on a low stop bit |
 | PS/2 receiver | Send frames at 15 kHz. Recover from a stalled frame, reject parity and stop errors, and verify the raw bytes from valid frames |
 | SPI controller | Check both clock polarities and phases, full duplex data, CS and edge spacing |
-| SPI channel to channel | Wire the two sets of pins together, exchange queries and an eight-byte running sum burst, and check for contention |
-| SPI responder | Abort an incomplete frame, exercise all four dispatch entries and two default commands, then check for high impedance |
+| SPI channel to channel | Wire the channels together, exchange queries, run an eight-byte burst with the library [accumulator](../examples/stdlib/spi_accumulator.pe) and check for contention |
+| SPI responder | Load the compiled [responder](../examples/spi_responder.pe), abort an incomplete frame, exercise all four dispatch entries and two default commands, then check for high impedance |
+| Compiler buffer check | Run the [buffer example](../examples/buffer_check.pe) on both lanes with and without optimization. Compare every driven bit and enable and check the predicted 41-clock period |
 | I²C | Resolve the open-drain bus with a target, test both rates, clock stretching, ACK and address/data NACK |
 | I²C bus-free time | Queue writes and measure STOP to the next START with immediate and delayed pull-ups. Require at least 78 clocks at 400 kHz and 282 at 100 kHz |
 | Transfer boundaries | Check every word length, both bit orders, all four phases/polarities, unequal durations and 1/4,096-clock limits |
@@ -40,6 +73,41 @@ rejection of unintended clock changes.
 | External clock | Vary edge spacing while shifting in both directions and releasing the TX pin on completion |
 | Predicate wake-up | After 1,024 clocks, use a one-clock pin pulse to trigger a compare. Check the next branch, timing, TX arrival, stop, restart and deselection |
 | Timed interrupt | Interrupt a long wait, measure the next delay, branch on a miss and verify writes on every matched self-loop |
+
+## Rust compiler
+
+`make check-golden` checks the SHA-256 manifest against both the 23 frozen
+binaries and the default build. Both `make test-rust` and `make test-tools`
+include `make test-pec` for the [compiler](test_compiler.py) and
+[assembler](test_assembly.py) CLI checks. Run `make test-rust test-tools`
+to run the shared tests once. The [Rust regression](../crates/compiler/tests/golden.rs)
+compiles every named source with optimization enabled and disabled, reassembles
+the generated text and compares all resulting bytes to the same golden file.
+Run it independently with `cargo test --locked --workspace`.
+
+## Rust assembler
+
+The [assembler tests](test_assembly.py) compare file and named assembly with
+the golden bytes. They also cover listing output, a seeded 256-row table,
+packet and transfer boundaries, diagnostics and output preservation.
+The RTL bench passes its custom assembly fixtures to `pec` and injects
+deliberately malformed images directly for hardware fault checks.
+
+## Benchmarks
+
+Run `make benchmark-rust` for assembly and `make benchmark-compiler` for
+end-to-end compilation. Both use the same 23 programs. The compiler benchmark
+also measures the handwritten buffer check and both SPI targets with and
+without optimization. The [harness](../tools/benchmark_assembler.py) writes
+`benchmark.csv` and `samples.json` to `test/output/benchmark-assembler/` or
+`test/output/benchmark-compiler/`.
+
+Library timing includes parsing, validation and serialization of preloaded
+sources. CLI timing launches a new process for each file and includes file
+I/O. Both report medians of nine samples after warmup. The harness checks
+the named images against the golden files outside the timed region.
+
+## RTL activity and physical checks
 
 The five RTL-only [activity tests](power_checks.py) count gated clock
 edges. The shared gate stays closed for 96 cycles of input noise, pulses
@@ -70,7 +138,7 @@ After the initial setup, each SPI byte takes 104 system clocks, 19 execution
 clocks, 103 timing clocks and three SRAM reads. The testbench starts the
 clock low to latch reset before the first rising edge. [clock_gate.v](clock_gate.v)
 is a low-phase latch model for RTL simulation. The routed netlist uses the
-IHP library cells. Both flows run the same 45 functional cases from
+IHP library cells. Both flows run the same functional cases from
 [test.py](test.py) and [packet_checks.py](packet_checks.py).
 [field_checks.py](field_checks.py) monitors all eight packet configuration
 clocks and their data in both flows. It checks the four independent writes,
@@ -197,6 +265,39 @@ carrier, unsolicited packets and deliberate errors. They verify the full
 1,518-byte frame boundary, address filtering, USB token retries, buffer
 bounds, packet clock cancellation and simultaneous channel activity.
 The PHY model is digital and does not measure real board setup or hold.
+
+The `jittered_phy_response` regression loads `sni_match` and `sni_reply`
+together and drives independent 10 MHz clocks. Its [clock generator](sni_clocks.py)
+applies seeded ±8 ns rising-edge offsets, including adjacent opposite extrema.
+It uses all four combinations of fixed ±100 ppm frequency offsets and two
+opposing frequency ramps. Thirteen PINGs sample the nine combinations of RX
+high targets (35, 50, 65 ns) and TX high times (20, 25, 30 ns), including
+extra phase pairs selected to exercise tight setup windows. The generator
+adjusts RX high time to keep both halves within 35–65 ns. Each PONG must
+match every bit including the FCS, both 24.7 ns before the TX edge and at
+the edge. A bad FCS and a valid DROP must produce no response. Run this
+subset with `make -C test COCOTB_TEST_MODULES=packet_checks COCOTB_TEST_FILTER=jittered_phy_response`.
+
+The regression includes the estimated 10 ns pad and mux round trip by
+default. To run a zero-delay control, activate the project environment and
+run the following from the repository root.
+
+```sh
+SNI_PAD_ROUND_TRIP_PS=0 make -B -C test COCOTB_TEST_MODULES=packet_checks COCOTB_TEST_FILTER=jittered_phy_response
+python -m cocotb_tools.check_results test/results.xml
+```
+
+The estimate splits evenly between incoming SNI clocks, data and
+carrier (5 ns) and returning TX data and
+enables (5 ns). Sampling the die outputs 5 ns earlier models the external
+return path. This keeps the full 24.7 ns setup requirement at the PHY.
+The monitor checks stability over the whole setup window and compares
+actual edge data, FCS and output enables independently. It also counts
+every pulse on TX_EN and both output enables so a brief pulse between
+samples fails the test. Each reply must produce one pulse on each signal.
+A setup violation fails the test after all exchanges have been checked. See the
+[post-route sweep](../docs/sni-grid.md) for the full
+phase and corner coverage.
 
 ```sh
 make -B -C test COCOTB_TEST_MODULES=packet_checks

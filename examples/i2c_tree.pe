@@ -1,0 +1,61 @@
+// One open-drain write to 7-bit address 0x50. P0 = SCL, P1 = SDA.
+// Start once per queued byte. RX reports 0 for ACK, 1 for NACK, 2 for timeout.
+protocol I2cTree {
+    clock 60MHz;
+
+    // Shift TX MSB first. Release SDA before sampling the ninth clock into RX.
+    subtree write_byte sequence {
+        action "transfer source=stretch clock=P0 mode=1 first=84 second=64 tx=P1 open_drain=1";
+        action "nop when=after:3 pins=--z-";
+        action "transfer source=stretch clock=P0 mode=1 first=80 second=64 rx=P1 bits=1";
+    }
+
+    subtree address sequence {
+        action "nop when=pins:--11 pins=--0z";  // START on an idle bus
+        action "nop when=after:66 pins=---0";
+        tick write_byte;
+    }
+
+    subtree stop sequence {
+        action "nop when=after:3 pins=--0-";
+        action "nop when=after:81 pins=---z";
+        wait "pins:---1";
+        action "nop when=after:66 pins=--zz";
+        action "wait_level pin=P1 level=1 clocks=84";
+    }
+
+    subtree data_or_nack sequence {
+        fallback {
+            sequence {
+                condition "byte:1:0";  // Address ACK
+                tick write_byte;
+                condition "byte:1:0";  // Data ACK
+            }
+            action "set_count 1";      // One failed attempt, no automatic retry
+        }
+        tick stop;
+    }
+
+    tree sequence {
+        wait "space";
+        action "load 0xa0 when=tx sample=clear";
+        fallback {
+            timeout 32us tick address;
+            action "set_count 1";
+        }
+        action "pull";                 // Consume exactly one byte even on failure
+        fallback {
+            sequence {
+                condition "!count";    // Skip data if the address timed out
+                timeout 32us tick data_or_nack;
+            }
+            sequence {
+                // WATCH already released both lines. A stuck SCL prevents STOP.
+                action "set_count 1";
+                action "store_packet address=2044 data=02000000";
+                action "read_packet address=2044";
+            }
+        }
+        action "push";
+    }
+}

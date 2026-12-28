@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Black-box tests. The same programs run on the RTL and routed gate netlist."""
 from pathlib import Path
+import os
 import random
 import sys
 
@@ -10,9 +11,31 @@ from cocotb.task import bridge, resume
 from cocotb.triggers import ClockCycles
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.assembler import Program, pattern
+from pec import BUILT, PROGRAMS, assemble, golden
 from tools.host import Emulator, TX_READY
-from examples.programs import EXAMPLES, spi_controller, spi_responder, uart_tx, uart_rx, i2c_write
+
+
+class BuiltProgram:
+    """Read the exact pec output used by the board loader."""
+
+    def __init__(self, name, directory="rtl"):
+        self.path = BUILT / directory / f"{name}.bin"
+        self.data = self.path.read_bytes()
+        assert 0 < len(self.data) <= 2048 and len(self.data) % 8 == 0, self.path
+
+    def image(self):
+        return self.data
+
+    def check_loop(self, span):
+        report = self.path.with_suffix(".report").read_text()
+        assert f"Normal loop {span} clocks " in report, report
+
+
+def library_example(name):
+    program = BuiltProgram(name, "stdlib")
+    if name not in ("raw_rx", "raw_tx"):
+        assert name in PROGRAMS and program.image() == golden(name), name
+    return program
 
 
 class Board:
@@ -28,7 +51,13 @@ class Board:
         d.rst_n.value = 0
         # Give the integrated gates a low phase to latch synchronous reset
         # before the first rising edge, including between cocotb tests.
-        Clock(d.clk, 16_666, unit="ps").start(start_high=False)
+        if d._name == "sni_skew_tb" and (
+            "SNI_CORE_DUTY_PCT" in os.environ or "SNI_CORE_JITTER_PS" in os.environ
+        ):
+            from sni_core_clock import start_sni_clock
+            start_sni_clock(d)
+        else:
+            Clock(d.clk, 16_666, unit="ps").start(start_high=False)
         await ClockCycles(d.clk, 4)
         await self.cycles()
         assert self.oe == self.out == self.host == 0
@@ -64,12 +93,20 @@ class Board:
     async def load(self, channel, program):
         await self.command(0, channel)
         await self.command(1, 0)
-        for byte in program.image():
+        if isinstance(program, BuiltProgram):
+            image = program.image()
+        elif isinstance(program, bytes):
+            image = program  # Includes deliberately corrupted images for fault tests.
+        else:
+            image = assemble(program)
+        for byte in image:
             await self.command(2, byte >> 4)
             await self.command(2, byte & 15)
         assert await self.command(7, 8) == 0
         last = await self.command(7, 9) | ((await self.command(7, 10)) << 4)
-        assert last == len(program.rows)-1
+        assert (last + 1) * 8 == len(image)
+        if isinstance(program, BuiltProgram):
+            self.dut._log.info("Loaded pec image %s on channel %d", program.path.relative_to(BUILT), channel)
 
     async def enqueue(self, byte):
         await self.command(3, byte & 15)
@@ -119,7 +156,7 @@ async def host_driver_spi_loopback(dut):
     def transact():
         h = Emulator(lambda x: port.__setitem__(0, x), lambda: port[1], delay)
         assert h.revision() == 4
-        h.load(0, spi_controller().image())
+        h.load(0, library_example("spi_mode0").image())
         assert h.event_status(0) == (0, False, False)
         assert h.receive(0) is None
         assert h.send(0, 0xD5)
@@ -145,11 +182,10 @@ async def host_driver_spi_loopback(dut):
 async def full_table_boundary(dut):
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit(hit=255)
+    p = ["nop hit=255"]
     for _ in range(254):
-        p.emit(op="halt")
-    p.emit(pins="1010", hit=255)
+        p.append("halt")
+    p.append("nop pins=1010 hit=255")
     await b.load(1, p)
     await b.command(2, 0, reject=True)
     await b.command(1, 1)
@@ -171,9 +207,10 @@ async def loader_and_fail_safe(dut):
     await b.command(5, reject=True)
     await b.command(6, reject=True)
     assert b.oe == 0
-    p = Program()
-    p.emit(pins="0z11")
-    p.emit("after", 12, op="halt")
+    p = [
+        "nop pins=0z11",
+        "halt when=after:12",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles()
@@ -193,8 +230,7 @@ async def loader_and_fail_safe(dut):
     assert await b.command(7) == 10
     # An empty pull and the ninth unconsumed push must fault and release.
     for action in ("pull", "push"):
-        bad = Program()
-        bad.emit(op=action, pins="--11", hit=0)
+        bad = [f"{action} pins=--11 hit=0"]
         await b.load(0, bad)
         await b.command(1, 1)
         await b.cycles(1 if action == "pull" else 9)
@@ -216,7 +252,7 @@ async def randomized_parallel_actions(dut):
     b = Board(dut)
     await b.reset(8)
     rng = random.Random(0x60_08_04)
-    p = Program()
+    p = []
     expected = []
     # P3 is a dedicated stimulus input. The other three pins are outputs.
     samples = [1, 1] + [rng.randrange(2) for _ in range(640)]
@@ -232,8 +268,10 @@ async def randomized_parallel_actions(dut):
         sample = rng.choice(["msb", "lsb", "clear", "none"])
         op = rng.choice(["load", "nop", "copy"])
         imm = rng.randrange(256) if op == "load" else 0
-        p.emit("after", wait, pins="-" + "".join(pins[::-1]),
-               send=(send, output), sample=(sample, 3), op=op, imm=imm)
+        action = f"load {imm}" if op == "load" else op
+        operand = "clear" if sample == "clear" else f"{sample}:P3"
+        p.append(f"{action} when=after:{wait} pins=-{''.join(pins[::-1])} "
+                 f"send={send}:P{output} sample={operand}")
         for pin, level in enumerate(pins):
             if level != "-":
                 levels[pin] = level
@@ -256,7 +294,7 @@ async def randomized_parallel_actions(dut):
         elif op == "copy":
             tx = rx.copy()
         expected.append(levels.copy())
-    p.emit(op="halt")
+    p.append("halt")
     await b.load(0, p)
     await b.command(1, 1)
     for clock, levels in enumerate(expected):
@@ -273,17 +311,15 @@ async def parallel_events(dut):
     """Check simultaneous main match, pin abort and deadline on exact cycles."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit(pins="---1")
-    p.watch(abort=pattern("1---", "0---"), on_abort="abort",
-            timeout=5, on_timeout="expired")
-    p.emit("pins", pattern("-1--"), pins="--1-", op="push")
-    p.watch()  # disarm on the normal path
-    p.emit(hit=4)
-    p.label("abort")
-    p.emit(pins="--01", hit="abort")
-    p.label("expired")
-    p.emit(pins="--10", hit="expired")
+    p = [
+        "nop pins=---1",
+        "watch abort=1---:0--- on_abort=abort timeout=5 on_timeout=expired",
+        "push when=pins:-1-- pins=--1-",
+        "watch",  # disarm on the normal path
+        "nop hit=4",
+        "abort: nop pins=--01 hit=abort",
+        "expired: nop pins=--10 hit=expired",
+    ]
     await b.load(0, p)
     # First monitored clock is clock 3. Stimulus takes two pipeline clocks.
     for event_clock, value, cause in [(2, 4, 0), (2, 12, 1), (5, 0, 2),
@@ -314,12 +350,12 @@ async def parallel_events(dut):
 async def guard_across_branches(dut):
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.watch(timeout=14, on_timeout="expired")
-    p.emit(pins="---1")
-    p.emit(pins="---0", hit=1)
-    p.label("expired")
-    p.emit(op="halt")
+    p = [
+        "watch timeout=14 on_timeout=expired",
+        "nop pins=---1",
+        "nop pins=---0 hit=1",
+        "expired: halt",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     assert await b.command(7, 14) == 4  # armed while alternating two rows
@@ -351,11 +387,11 @@ async def fifo_simultaneous_pop_push(dut):
     b = Board(dut)
     await b.reset(8)
     for depth in (1, 8):
-        p = Program()
+        p = []
         for _ in range(depth):
-            p.emit(sample=("msb", 3), op="push")  # each sample publishes 1
-        p.emit("after", 8, op="push")  # publish 0 exactly on host high read
-        p.emit(op="halt")
+            p.append("push sample=msb:P3")  # each sample publishes 1
+        p.append("push when=after:8")  # publish 0 exactly on host high read
+        p.append("halt")
         await b.load(0, p)
         await b.command(1, 1)
         await b.cycles(depth)
@@ -375,12 +411,12 @@ async def tx_fifo_concurrent_refill(dut):
     await b.reset()
     for initial in ([0xA5], [0x7E, 0x34, 0x00, 0xFF, 0x10, 0x24, 0x48]):
         expected = initial + [0xD3]
-        p = Program()
+        p = []
         for i in range(len(expected)):
-            p.emit("after", 8 if i == 0 else 1, op="pull")
+            p.append(f"pull when=after:{8 if i == 0 else 1}")
             for _ in range(8):
-                p.emit(send=("msb", 0))
-        p.emit(op="halt")
+                p.append("nop send=msb:P0")
+        p.append("halt")
         await b.load(0, p)
         for byte in initial:
             await b.enqueue(byte)
@@ -403,8 +439,7 @@ async def tx_fifo_concurrent_refill(dut):
 async def rx_backpressure_and_clear(dut):
     b = Board(dut)
     await b.reset(1)
-    p = Program()
-    p.emit("space", sample=("msb", 0), op="push", hit=0)
+    p = ["push when=space sample=msb:P0 hit=0"]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles(20)
@@ -429,31 +464,30 @@ async def stateful_byte_actions(dut):
     """Loop P0 back to P1. The final bit and the ALU action share a clock."""
     b = Board(dut)
     await b.reset()
-    p = Program()
+    p = []
 
     def transfer(action, register=0):
+        last = action if action == "push" else f"{action} R{register}"
         for bit in range(8):
-            p.emit(send=("msb", 0))
-            p.emit("after", 4, sample=("msb", 1),
-                   op=action if bit == 7 else "nop", imm=register if bit == 7 else 0)
+            p.append("nop send=msb:P0")
+            operation = last if bit == 7 else "nop"
+            p.append(f"{operation} when=after:4 sample=msb:P1")
 
     for index in range(4):
-        p.emit("tx", op="pull")
+        p.append("pull when=tx")
         transfer("save", index)
     for index in range(4):
-        p.emit(op="restore", imm=index)
+        p.append(f"restore R{index}")
         transfer("push")
     for index, action in [(0, "add"), (2, "xor"), (3, "cmp")]:
-        p.emit(op="restore", imm=index)
+        p.append(f"restore R{index}")
         transfer(action, 1)
-    p.emit("!equal", hit="bad", miss="good")
-    p.label("good")
-    p.emit(op="restore", imm=1, hit="reply")
-    p.label("bad")
-    p.emit(op="load", imm=0xAA)
-    p.label("reply")
+    p.append("nop when=!equal hit=bad miss=good")
+    p.append("good: restore R1 hit=reply")
+    p.append("bad: load 0xaa")
+    p.append("reply:")
     transfer("push")
-    p.emit(op="halt")
+    p.append("halt")
     for ch in (0, 1):
         await b.load(ch, p)
 
@@ -493,7 +527,7 @@ async def streaming_fifos(dut):
     starts = [[], []]
     data = [[(i*193 + ch*11) & 255 for i in range(64)] for ch in (0, 1)]
     for ch in (0, 1):
-        await b.load(ch, spi_controller())
+        await b.load(ch, library_example("spi_mode0"))
         for value in data[ch][:8]:
             await b.enqueue(value)
         assert await b.command(7, 12) == 8
@@ -536,13 +570,16 @@ async def streaming_fifos(dut):
 async def two_channels_counter_and_peer_event(dut):
     b = Board(dut)
     await b.reset()
-    a, c = Program(), Program()
-    a.emit(op="set_count", imm=5, pins="---1")
-    a.emit("count", hit=1, miss=2, op="dec")
-    a.emit(op="mark", imm=1, pins="---0")
-    a.emit("after", 4, op="halt")
-    c.emit("peer", pins="--1-")
-    c.emit("!peer", op="halt")
+    a = [
+        "set_count 5 pins=---1",
+        "dec when=count hit=1 miss=2",
+        "mark 1 pins=---0",
+        "halt when=after:4",
+    ]
+    c = [
+        "nop when=peer pins=--1-",
+        "halt when=!peer",
+    ]
     await b.load(0, a)
     await b.load(1, c)
     await b.command(1, 3)
@@ -557,10 +594,10 @@ async def two_channels_counter_and_peer_event(dut):
 async def uart_full_duplex(dut):
     b = Board(dut)
     await b.reset(0x10)
-    await b.load(0, uart_tx())
+    await b.load(0, library_example("uart_tx"))
     await b.enqueue(0xA6)
     assert await b.command(7) & TX_READY
-    await b.load(1, uart_rx())
+    await b.load(1, library_example("uart_rx"))
     await b.command(1, 3)
     await b.cycles()
     assert b.oe == 1 and b.out == 1
@@ -596,7 +633,7 @@ async def uart_start_validation(dut):
     """Check false starts, back-to-back frames with baud error and a bad stop."""
     b = Board(dut)
     await b.reset(1)
-    await b.load(0, uart_rx())
+    await b.load(0, library_example("uart_rx"))
     await b.command(1, 1)
     await b.cycles(30)
 
@@ -630,7 +667,7 @@ async def ps2_frames(dut):
     """Receive device frames and recover from timeouts, bad parity and bad stops."""
     b = Board(dut)
     await b.reset(3)
-    await b.load(0, EXAMPLES["ps2_rx"]())
+    await b.load(0, library_example("ps2_rx"))
     await b.command(1, 1)
 
     # 15 kHz device clock. Data changes midway through the high phase.
@@ -669,7 +706,7 @@ async def spi_all_modes(dut):
     b = Board(dut)
     await b.reset()
     for mode in range(4):
-        await b.load(0, spi_controller(mode))
+        await b.load(0, library_example(f"spi_mode{mode}"))
         await b.enqueue(0xD3)
         await b.command(1, 1)
         idle, phase = divmod(mode, 2)
@@ -695,8 +732,8 @@ async def spi_channel_to_channel(dut):
     """Connect corresponding pins and let the two programs do all the work."""
     b = Board(dut)
     await b.reset(0x88)
-    await b.load(0, EXAMPLES["spi_query"]())
-    await b.load(1, spi_responder())
+    await b.load(0, library_example("spi_query"))
+    await b.load(1, library_example("spi_responder"))
 
     async def wire():
         while True:
@@ -716,11 +753,11 @@ async def spi_channel_to_channel(dut):
         assert await b.receive() == expected
         assert b.oe == 11 and b.host & 0x30 == 0x30
     # Change both programs and exchange a complete burst without host polling.
-    await b.load(0, spi_controller(half=6, read_reply=True, sample_delay=2))
+    await b.load(0, BuiltProgram("fast_query"))
     values = [0x81, 0x7F, 1, 0xFF, 42, 3, 0xE5, 9]
     for value in values:
         await b.enqueue(value)
-    await b.load(1, EXAMPLES["spi_accumulator"]())
+    await b.load(1, library_example("spi_accumulator"))
     await b.command(1, 3)
     await b.cycles(1650)
     assert await b.command(0, 0) == 3
@@ -737,10 +774,61 @@ async def spi_channel_to_channel(dut):
 
 
 @cocotb.test()
+async def compiler_buffer_check(dut):
+    """Compare both schedules on the same clocks and measure the SRAM round trip."""
+    b = Board(dut)
+    await b.reset()
+    optimized = BuiltProgram("buffer_check")
+    await b.load(0, BuiltProgram("buffer_check.no-opt"))
+    await b.load(1, optimized)
+    await b.command(1, 3)
+    marks = []
+    previous = 0
+    for tick in range(150):
+        driven = b.out & b.oe
+        assert b.oe & 15 == b.oe >> 4
+        assert driven & 15 == driven >> 4
+        if driven & 1 and not previous & 1:
+            marks.append(tick)
+        if driven & 2 and not previous & 2:
+            assert tick == marks[-1] + 4
+        if previous & 1 and not driven & 1:
+            assert driven & 2 and tick == marks[-1] + 11
+        previous = driven
+        await b.cycles()
+    assert len(marks) == 3
+    assert marks[1] - marks[0] == marks[2] - marks[1] == 41
+    optimized.check_loop(f"39..{marks[1] - marks[0]}")
+
+
+@cocotb.test()
+async def library_inline_outputs(dut):
+    """Check both inline primitives against the predicted period and every pin sample."""
+    result = BuiltProgram("mixed")
+    b = Board(dut)
+    await b.reset()
+    await b.load(0, result)
+    await b.command(1, 1)
+    await b.until(lambda: b.oe == 4)
+    expected = [(4, 4)]
+    for bit in [0] + [(0x96 >> i) & 1 for i in range(8)] + [1]:
+        expected.extend([(4, 4 * bit)] * 10)
+    expected.extend([(4, 4)] * 2)  # End of stop delay and load of the pulse byte.
+    for i in reversed(range(8)):
+        high = 5 if (0xa5 >> i) & 1 else 2
+        expected.extend([(6, 6)] * high + [(6, 4)] * (8 - high))
+    expected.extend([(6, 4), (0, 0)])  # Pulse completion and loop release.
+    result.check_loop(len(expected))
+    for tick, (oe, out) in enumerate(expected * 2):
+        assert (b.oe, b.out & oe) == (oe, out), tick
+        await b.cycles()
+
+
+@cocotb.test()
 async def programmable_spi_target(dut):
     b = Board(dut)
     await b.reset(8)
-    await b.load(0, spi_responder())
+    await b.load(0, BuiltProgram("spi_responder"))
     await b.command(1, 1)
     # Abort partway through an opcode, then send a new complete request.
     for level in [0, 1, 0, 1]:
@@ -775,7 +863,7 @@ async def open_drain_i2c(dut):
     await b.reset(3)
     for rate, nack, stretch in [(400000, None, 0), (400000, 8, 17),
                                 (400000, 17, 0), (100000, None, 11)]:
-        await b.load(0, i2c_write(rate=rate))
+        await b.load(0, library_example(f"i2c_{rate//1000}k"))
         await b.enqueue(0xB6)
         await b.command(1, 1)
         await b.until(lambda: b.oe == 2)  # START
@@ -820,7 +908,7 @@ async def i2c_bus_free(dut):
 
     async def measure_gap(rate, rise_ticks):
         dut.uio_in.value = 3
-        await b.load(0, i2c_write(rate=rate))
+        await b.load(0, library_example(f"i2c_{rate//1000}k"))
         await b.enqueue(0x50)
         await b.enqueue(0xAA)
         await b.command(1, 1)
@@ -864,11 +952,12 @@ async def transfer_boundaries(dut):
                                 (7, 6), (1, 4), (4, 4), (4096, 4096)), 1):
         bits, mode, lsb = n if n < 9 else 1, n % 4, n in (2, 3, 5, 8)
         idle, phase = divmod(mode, 2)
-        p = Program()
-        p.emit(op="load", imm=0xB6)
-        p.transfer(a, c, bits=bits, mode=mode, lsb=lsb, clock=0, tx=1, rx=2)
-        p.emit(op="push")
-        p.emit(op="halt")
+        p = [
+            "load 182",
+            f"transfer first={a} second={c} bits={bits} mode={mode} lsb={int(lsb)} clock=P0 tx=P1 rx=P2",
+            "push",
+            "halt",
+        ]
         await b.load(0, p)
         await b.command(1, 1)
         await b.cycles(2)
@@ -891,12 +980,13 @@ async def conditional_timing(dut):
     """A short high level cannot qualify. Sampling waits two extra clocks."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.wait_level(3, 1, clocks=4)
-    p.emit(pins="-1--")
-    p.transfer(4, 5, clock=0, rx=1, sample_delay=2, bits=1)
-    p.emit(op="push")
-    p.emit(op="halt")
+    p = [
+        "wait_level pin=P3 level=1 clocks=4",
+        "nop pins=-1--",
+        "transfer first=4 second=5 clock=P0 rx=P1 sample_delay=2 bits=1",
+        "push",
+        "halt",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles(2)
@@ -922,9 +1012,9 @@ async def conditional_timing(dut):
 async def pulse_train_and_meter(dut):
     b = Board(dut)
     await b.reset()
-    await b.load(0, EXAMPLES["pulse_tx"]())
+    await b.load(0, library_example("pulse_tx"))
     await b.enqueue(0xA5)
-    await b.load(1, EXAMPLES["pulse_meter"]())
+    await b.load(1, library_example("pulse_meter"))
     await b.command(1, 3)
     await b.cycles(2)
     for i in range(8):
@@ -944,11 +1034,12 @@ async def pulse_train_and_meter(dut):
 async def pulse_filter_and_overflow(dut):
     b = Board(dut)
     await b.reset(1)
-    p = Program()
-    p.capture(0, high=False, minimum=3)
-    p.emit("after", 16, pins="---z")
-    p.emit("!captured", hit=2, miss=3)
-    p.emit(op="halt")
+    p = [
+        "capture pin=P0 high=0 minimum=3",
+        "nop when=after:16 pins=---z",
+        "nop when=!captured hit=2 miss=3",
+        "halt",
+    ]
     await b.load(0, p)
     for width in (301, 65538):
         await b.command(1, 1)
@@ -972,12 +1063,12 @@ async def pulse_filter_and_overflow(dut):
 async def transfer_cancel_and_fault(dut):
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.watch(abort=pattern("1---"), on_abort="end", timeout=97, on_timeout="end")
-    p.transfer(6, 6, clock=0, tx=1, rx=2)
-    p.emit(op="push")
-    p.label("end")
-    p.emit(op="halt")
+    p = [
+        "watch abort=1--- on_abort=end timeout=97 on_timeout=end",
+        "transfer first=6 second=6 clock=P0 tx=P1 rx=P2",
+        "push",
+        "end: halt",
+    ]
     await b.load(0, p)
     for early in (True, False):
         dut.uio_in.value = 0
@@ -1008,11 +1099,12 @@ async def transfer_cancel_and_fault(dut):
 async def external_clock_and_release(dut):
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit(op="load", imm=0xA7)
-    p.transfer(source="edge", clock=0, tx=1, rx=2, release=True)
-    p.emit(op="push")
-    p.emit(op="halt")
+    p = [
+        "load 167",
+        "transfer source=edge clock=P0 tx=P1 rx=P2 release=1",
+        "push",
+        "halt",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles(4)
@@ -1035,13 +1127,14 @@ async def predicate_sleep_and_wake(dut):
     """A one-clock pin event wakes a conditional ALU action without a bubble."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit("pins", pattern("1---", "0---"), pins="---1", op="cmp")
-    p.emit("equal", pins="---0")
-    p.emit("after", 257, pins="---1")
-    p.emit("tx", pins="--1-", op="pull")
-    p.emit(send=("msb", 2))
-    p.emit("tx", hit=3)
+    p = [
+        "cmp R0 when=pins:1---:0--- pins=---1",
+        "nop when=equal pins=---0",
+        "nop when=after:257 pins=---1",
+        "pull when=tx pins=--1-",
+        "nop send=msb:P2",
+        "nop when=tx hit=3",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles(1024)
@@ -1082,16 +1175,16 @@ async def timed_wait_interrupt(dut):
     """The deadline preempts a parked timer and starts a fresh handler delay."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit(pins="---1")
-    p.watch(timeout=512, on_timeout="handler")
-    p.emit("after", 4096, pins="--1-", hit=2)
-    p.label("handler")
-    p.emit("after", 19, pins="--1-")
+    p = [
+        "nop pins=---1",
+        "watch timeout=512 on_timeout=handler",
+        "nop when=after:4096 pins=--1- hit=2",
+        "handler: nop when=after:19 pins=--1-",
+    ]
     # A miss to another PC must advance immediately.
-    p.emit("tx", hit=4, miss="repeat")
-    p.label("repeat")
-    p.emit(op="dec", hit="repeat")
+    p.append("nop when=tx hit=4 miss=repeat")
+    p.append("repeat:")
+    p.append("dec hit=repeat")
     await b.load(1, p)
     await b.command(1, 1)
     await b.cycles(2 + 511)
@@ -1114,21 +1207,21 @@ async def watchdog_reload_and_disarm(dut):
     """Replace a live deadline, interrupt on the next cycle and disarm another."""
     b = Board(dut)
     await b.reset()
-    p = Program()
+    p = []
     # The old deadline must still be far away when the replacement expires.
-    p.watch(timeout=16, on_timeout="bad")
-    p.emit("after", 3)
-    p.watch(timeout=1, on_timeout="handler")
-    p.emit(pins="--1-", op="push")
-    p.label("bad")
-    p.emit(op="halt")
-    p.label("handler")
-    p.emit(pins="---1")
-    p.watch(timeout=3, on_timeout="bad")
-    p.watch()
-    p.emit("after", 32, pins="---0")
-    p.label("wait")
-    p.emit("tx", hit="wait")
+    p.append("watch timeout=16 on_timeout=bad")
+    p.append("nop when=after:3")
+    p.append("watch timeout=1 on_timeout=handler")
+    p.append("push pins=--1-")
+    p.append("bad:")
+    p.append("halt")
+    p.append("handler:")
+    p.append("nop pins=---1")
+    p.append("watch timeout=3 on_timeout=bad")
+    p.append("watch")
+    p.append("nop when=after:32 pins=---0")
+    p.append("wait:")
+    p.append("nop when=tx hit=wait")
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles(6)
@@ -1148,16 +1241,14 @@ async def watchdog_and_capture(dut):
     """Timeout preserves completed capture and cancels the unfinished one."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.capture(0)
-    p.watch(timeout=64, on_timeout="handler")
-    p.emit("tx", hit=2)
-    p.label("handler")
-    p.emit("captured", pins="--1-", hit="park", miss="missing")
-    p.label("missing")
-    p.emit(pins="---1")
-    p.label("park")
-    p.emit("tx", hit="park")
+    p = [
+        "capture pin=P0",
+        "watch timeout=64 on_timeout=handler",
+        "nop when=tx hit=2",
+        "handler: nop when=captured pins=--1- hit=park miss=missing",
+        "missing: nop pins=---1",
+        "park: nop when=tx hit=park",
+    ]
     for lane in range(2):
         await b.load(lane, p)
     await b.command(1, 3)
@@ -1185,10 +1276,11 @@ async def stopped_wakeup_boundary(dut):
     """Keep pin debug live and sample the first edge immediately after START."""
     b = Board(dut)
     await b.reset()
-    p = Program()
-    p.emit("pins", pattern("---1", "---0"), pins="--1-", hit=1, miss=2)
-    p.emit(hit=1)
-    p.emit(pins="--0-", hit=2)
+    p = [
+        "nop when=pins:---1:---0 pins=--1- hit=1 miss=2",
+        "nop hit=1",
+        "nop pins=--0- hit=2",
+    ]
     for lane in range(2):
         await b.load(lane, p)
 

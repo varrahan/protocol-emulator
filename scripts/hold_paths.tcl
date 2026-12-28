@@ -10,6 +10,12 @@ read_sdc $::env(CONSTRAINTS)
 if {[info exists ::env(HOLD_MASK)]} {
     read_sdf $::env(HOLD_MASK)
     report_worst_slack -min -digits 6
+    # Identify long data-buffer stages on failing SNI half-cycle paths.
+    if {[info exists ::env(SNI_LAUNCH)]} {
+        report_checks -to [get_pins $::env(SNI_LAUNCH)] -path_delay max \
+            -slack_max 0.0 -group_path_count 4 -endpoint_path_count 1 \
+            -format full -digits 6 -no_line_splits
+    }
     # New short paths can bypass all existing repair cells. Record
     # register data pin margins for the final selection at each corner.
     if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf}} {

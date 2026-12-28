@@ -221,6 +221,26 @@ proc protect_inputs {block} {
     }
     close $f
 }
+# Keep the placement fixed. Only the two data nets incident on each sized
+# buffer need new routes. The final extracted checks cover every path.
+set f [open [file join $::env(STEP_DIR) launch.txt] r]
+foreach {name drive} [read $f] {
+    set cell [$block findInst $name]
+    if {$drive ni {1 2} || [[$cell getMaster] getName] ne "sg13cmos5l_buf_$drive"} {
+        error "Unexpected SNI data buffer $name"
+    }
+    foreach term {A X} {
+        set net [[$cell findITerm $term] getNet]
+        if {[$net getSigType] ne "SIGNAL" || [llength [$net getBTerms]]} {
+            error "Expected internal SNI data at $name"
+        }
+        if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+    }
+    set stronger [[ord::get_db] findMaster sg13cmos5l_buf_[expr {2*$drive}]]
+    $cell swapMaster $stronger
+    puts "Sized SNI driver $name to [[$cell getMaster] getName]"
+}
+close $f
 protect_inputs $block
 global_route -end_incremental -allow_congestion
 check_placement -verbose

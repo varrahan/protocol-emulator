@@ -184,17 +184,64 @@ phase/duty combinations, RX data changing 10 ns after the falling edge and
 checks TX at the setup deadline and at the next rising edge. The two modeled
 PHY clocks have coincident rising edges. It assumes carrier marks the first
 bit and uses a known byte count. COL, loss of carrier, SFD acquisition, real
-duplex negotiation, independent RX clock drift and MDIO management remain open.
+duplex negotiation and MDIO management remain open for this fixture.
 A Pmod controller or straps must handle configuration where supported. Do not
 assume an eighth spare pin can handle both MDC and MDIO.
 
-Twenty ns high is only 3.33 ns longer than one sample period. A synchronized
-rising edge can cost almost three core clocks to reach a pin action. The
-nominal remaining TX budget is about 100 − 50 − 24.7 = 25.3 ns before
-pad, board, clock uncertainty and any extra synchronizer latency. Use a
-pulse stretcher or a small PHY-clocked adapter if measured margins require it.
+The [paired responder regression](../test/README.md#packet-checks) exercises
+independent RX and TX clock drift with `sni_match` and `sni_reply` running
+together. It varies frequency by up to ±100 ppm and shifts individual rising
+edges by up to ±8 ns. Opposite offsets on consecutive edges can shorten a
+bit by 16 ns. These are digital stress conditions chosen for the test.
+
+### SNI launch and setup margin
+
+See [full GDS and Ethernet verification](sni-gds.md) for the
+latest sweep on the [hold-repaired route](sni-hold.md) and
+[TX launch optimization](sni-tuned.md) for the baseline with jitter
+and pad skew. The comparison below covers the earlier change from
+rising-edge to falling-edge launch at nominal core duty.
+
+The [packet engine](../src/packet_engine.v) samples TX_CLK through two
+flip-flops. The falling edge of the gated packet clock registers TXD and
+TX_EN after a synchronized tick. The following rising edge advances the
+serializer and CRC for the same tick. This moves launch forward by half
+a core cycle (8.333 ns at the test period). The final FCS bit stays on
+the pins until the next tick. A single mux selects the lane 0 TX_EN
+output enable to avoid a brief pulse during the handoff to the transmitter.
+
 The [competition FAQ](https://tinytapeout.com/competitions/jane-street-tt-protocol-emulator/)
-estimates a 10 ns pad and mux round trip. It is not a guaranteed bound.
+estimates a 10 ns pad and mux round trip. The sweep adds 5 ns to the
+incoming clocks, data and carrier, and 5 ns to returning data and enables.
+This preserves the effect of input delay on synchronizer phase. The
+previous rising-edge design missed 992 setup deadlines in 502 replies
+with this model. Without the extra delay its worst margin was +6.277 ns.
+
+The revised post-route design passed all 2,106 exchanges using the same
+external waveforms. Each corner covered 76 valid phase pairs and two
+rejection cases per RX/TX pulse-width combination, with nine combinations
+in total. All 2,052 PINGs returned the expected PONG and CRC-32
+(`2B 17 04 62` in wire order) both 24.7 ns before the TX edge and at the
+edge. All 27 corrupt frames and 27 valid DROP frames stayed silent. There
+were no extra enable pulses or setup violations, including pin release.
+
+| Logic corner | Shortest TX stability | Previous PHY margin | New PHY margin | Core setup slack | Core hold slack |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Slow, 1.08 V, 125 °C | 30.502 ns | −3.733 ns | +5.802 ns | +0.285 ns | +0.141 ns |
+| Typical, 1.20 V, 25 °C | 31.140 ns | −2.569 ns | +6.440 ns | +1.897 ns | +0.219 ns |
+| Fast, 1.32 V, −40 °C | 31.505 ns | −1.909 ns | +6.805 ns | +2.812 ns | +0.065 ns |
+
+The tightest setup window occurred during the preamble when adjacent
++8 ns and −8 ns TX offsets shortened a period to 84.000 ns. Relative
+to RTL, the first reply bit appeared one TX edge earlier in 26 cases
+and one later in 30. All sampled bytes and CRC decisions agreed.
+
+OpenSTA checked 2,298 endpoints per corner at a 16.666 ns core period.
+The gate sweep used the extracted nominal parasitics and separate SDF
+delays for each corner. The fast SRAM library uses −55 °C. The short
+[regression](../test/README.md#packet-checks) replays 15 cases with the
+10 ns estimate by default. Board delay, pad skew, analog metastability
+and core clock jitter or duty-cycle error remain outside the model.
 
 A practical first MAC should detect preamble and SFD, filter destination,
 track length, pad short packets, generate and check FCS and enforce at least

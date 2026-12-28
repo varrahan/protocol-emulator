@@ -1,6 +1,6 @@
 # Packet engines, revision 4
 
-[Examples](../examples/packets.py) · [Assembler](../tools/assembler.py) ·
+[Examples](../examples/stdlib) · [Assembler](assembly.md) ·
 [RTL](../src/packet_engine.v) · [Pin tests](../test/packet_checks.py) ·
 [Physical results](sram-banks.md)
 
@@ -15,9 +15,10 @@ Run from the project root. These commands produce images for the existing
 nibble-based interface.
 
 ```sh
-python3 -m tools.assembler usb_button -o usb_button.bin
-python3 -m tools.assembler sni_match -o sni_match.bin
-python3 -m tools.assembler sni_reply -o sni_reply.bin
+make
+target/release/pec assemble usb_button -o usb_button.bin
+target/release/pec assemble sni_match -o sni_match.bin
+target/release/pec assemble sni_reply -o sni_reply.bin
 ```
 
 On the board, load the SNI responder as follows. Wire the external interface
@@ -49,22 +50,22 @@ the bank selected by address bit 2. For writes, a bit mask selects one
 of its four bytes. Reads select the returning byte with the saved offset.
 See [SRAM bank clocks](architecture.md#sram-bank-clocks).
 
-* `store_packet(a, b"abcd")` writes exactly four literal bytes. Omitting
-  the second argument writes one byte from TX. `read_packet(a)` copies one
+* `store_packet address=512 data=61626364` writes exactly four literal bytes. Omitting
+  `data` writes one byte from TX. `read_packet address=512` copies one
   byte to RX. Use ordinary copy, compare, dispatch and register operations
   on that byte.
-* `fill_packet(a, n)` consumes n bytes from the TX queue, stalling if empty.
-  `drain_packet(a, n)` copies n bytes into the RX queue, stalling if full.
+* `fill_packet address=512 length=4` consumes four bytes from the TX queue, stalling if empty.
+  `drain_packet address=512 length=4` copies four bytes into the RX queue, stalling if full.
   Either can use WATCH for a deadline. With the host driver, start first,
   then call `send_bytes` or `receive_bytes` so the hardware can make progress.
-* `receive_packet(a, capacity)` receives one frame. Include check bytes in
+* `receive_packet address=512 capacity=1518` receives one frame. Include check bytes in
   capacity. An Ethernet frame can use 1,518 bytes at address 512, leaving
   room for 64 instructions. An eight-byte USB data packet needs ten bytes.
-* `send_packet(a, n)` reads n bytes from SRAM. For USB supply a PID such as
-  `pid=0xc3` or `pid="tx"`. A zero length is meaningful for USB. The
+* `send_packet address=512 length=4` reads four bytes from SRAM. For USB supply a PID such as
+  `pid=0xc3` or `pid=tx`. A zero length is meaningful for USB. The
   serializer prefetches data, so host FIFO service is outside wire timing.
-* Omitting n in `send_packet(a)` or `drain_packet(a)` uses the committed
-  payload length from the most recent valid reception at a. A missing or
+* Omitting `length` in `send_packet` or `drain_packet` uses the committed
+  payload length from the most recent valid reception at the specified address. A missing or
   mismatched commit faults. Edit a validated frame in place to reuse its
   length with a fresh checksum. A new receive, stop, clear, reset or start
   invalidates the previous receive metadata.
@@ -119,16 +120,13 @@ For example, the following program receives an inverted, MSB-first raw
 frame with a custom sync byte and a reflected CRC-8. It publishes only a
 validated payload, then halts.
 
-```python
-from tools.assembler import Program
-p = Program()
-p.link("nrz", period=12, msb=True, invert=True, sync=0x96)
-p.crc(8, 0x8c, seed=0x5a)
-p.receive_packet(512, 256)
-p.emit("byte", 0xff00, miss="stop")
-p.drain_packet(512)
-p.label("stop")
-p.emit(op="halt")
+```asm
+link mode=nrz period=12 msb=1 invert=1 sync=0x96
+crc width=8 taps=0x8c seed=0x5a
+receive_packet address=512 capacity=256
+nop when=byte:0xff:0 miss=stop
+drain_packet address=512
+stop: halt
 ```
 
 Raw CRC settings persist across mode changes until reconfigured or restarted.
@@ -176,7 +174,11 @@ The two framed Ethernet modes insert a preamble and SFD, pad the body to
 60 bytes, append reflected CRC32 and wait 96 bit times after a transmission.
 RX searches for SFD and accepts 64–1518 bytes including FCS. The committed
 length omits FCS and retains padding. The timed Manchester mode uses three
-clocks per half-bit. SNI consumes one bit on each synchronized rising edge.
+clocks per half-bit. SNI consumes one bit per synchronized rising edge of
+the external clock. After the two-stage synchronizer detects a TX tick,
+the falling edge of the gated packet clock registers TXD and TX_EN.
+The next rising edge advances the serializer and CRC for that same tick.
+This saves half a core cycle and holds the last FCS bit until the next TX tick.
 Use an external PHY configured for the intended link. Optional collision
 detection aborts TX. There is no half-duplex jam/backoff state machine.
 
@@ -188,7 +190,7 @@ detection aborts TX. There is no half-duplex jam/backoff state machine.
   Manchester lane. It filters the EtherType, swaps the addresses in SRAM
   and regenerates FCS after the delay in its program.
 * `sni_tx` and `manchester_tx` take 60 body bytes from the host. Build an
-  image with `packet_tx(length, mode=...)` for another size. The matching
+  image with a different `length` in `ethernet.tx(...)` for another size. The matching
   receive programs discard invalid frames and publish one body before
   halting. Poll `packet_status` for size and drain as soon as size becomes
   nonzero. Waiting for HALT before draining more than eight bytes deadlocks.

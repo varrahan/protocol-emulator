@@ -1,0 +1,25 @@
+// Mode 0 target. Change the pin assignments to reroute the interface.
+protocol SPIResponder {
+    clock 60MHz;
+    input  SCK  = P0;
+    input  MOSI = P1;
+    output MISO = P2;
+    input  CS   = P3;
+
+    loop {
+        wait CS == LOW && SCK == LOW;
+        abort when CS == HIGH;
+        timeout 1ms;
+
+        let command = spi.receive(8);
+        match command {
+            0xA0 => spi.send(0x3C);
+            0xA1 => spi.send(0xA5);
+            0xA2 => spi.send(0xC3);
+            0xA3 => spi.send(0x5A);
+            default => spi.send(0xFF);
+        }
+
+        wait CS == HIGH;
+    }
+}

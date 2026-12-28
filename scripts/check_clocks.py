@@ -29,13 +29,18 @@ def clock_sources(text):
     """Trace clock connections through CTS buffers to the nearest IHP gate."""
     gate_inputs = {}
     drivers, gates, flops = {}, {}, []
+    inverted = set()
     for cell, name, body in re.findall(
-            r"\bsg13cmos5l_(lgcp_1|buf_\d+|dfrbpq_\d+)\s+(\S+)\s*\(([^;]+)\);",
+            r"\bsg13cmos5l_(lgcp_1|buf_\d+|inv_\d+|dfrbpq_\d+)\s+(\S+)\s*\(([^;]+)\);",
             text.replace("\\", "")):
         pins = dict(re.findall(r"\.(\w+)\(\s*(\S+?)\s*\)", body))
         if cell.startswith("buf_"):
             if "X" in pins:  # Dummy CTS loads have no output.
                 drivers[pins["X"]] = pins["A"]
+        elif cell.startswith("inv_"):
+            if "Y" in pins:
+                drivers[pins["Y"]] = pins["A"]
+                inverted.add(pins["Y"])
         elif cell == "lgcp_1":
             gates[pins["GCLK"]] = name
             if "CLK" in pins:
@@ -43,16 +48,19 @@ def clock_sources(text):
         else:
             flops.append((pins["CLK"], pins["Q"]))
 
-    def source(clk):
+    def source(clk, q=""):
         seen = set()
         while clk in drivers:
             if clk in seen:
                 raise ValueError(f"Clock buffer loop at {clk}")
             seen.add(clk)
             clk = drivers[clk]
+        falling = q.endswith((".stream.sni_data", ".stream.sni_enable"))
+        if len(seen & inverted) % 2 != falling:
+            raise ValueError(f"Wrong clock edge for {q or 'clock gate'}")
         return gates.get(clk, "")
 
-    return ({q: source(clk) for clk, q in flops},
+    return ({q: source(clk, q) for clk, q in flops},
             {gate: source(clk) for gate, clk in gate_inputs.items()})
 
 
@@ -99,6 +107,7 @@ def packet_registers():
     result = {}
     banks = {**PACKET_BANKS, "count": {"stream.total": 11},
              "parent": {"stream.state": 5, "stream.level": 1, "stream.ticks": 8,
+                        "stream.sni_enable": 1, "stream.sni_data": 1,
                         "stream.launched": 1, "stream.late": 1, "stream.problem": 4,
                         "stream.queued": 1, "stream.read_pipe": 1, "stream.rx_write": 1}}
     for i in range(2):
@@ -256,6 +265,10 @@ def check(run):
         text = report.read_text()
         if "VIOLATED" in text or "Error:" in text:
             raise SystemExit(f"Clock checks failed in {report}")
+        match = re.search(r"^worst slack min ([-.\d]+)$", text, re.M)
+        if not match or float(match[1]) < GUARD_NS:
+            raise SystemExit(f"Design-wide hold slack below {GUARD_NS} ns or missing in {report}")
+        print(f"{corner} design-wide hold slack {match[1]} ns")
         count, worst = check_removed_pins(text, owners)
         print(f"{corner} {count} timed destinations after pruning, min {worst*1000:.3f} ps")
         for edge in ("rise", "fall"):

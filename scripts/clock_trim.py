@@ -16,6 +16,7 @@ def read_tree(netlist):
     """Return {name: (cell, driver, Q)} for the IHP clock network."""
     sources = {"clk": "PIN"}
     loads = {}
+    inverters = {}
     for cell, name, body in re.findall(
         r"^ (?:sg13cmos5l_|RM_IHPSG13_)(\w+) (\S+)\s+\(([^;]+)\);",
         netlist.replace("\\", ""), re.M
@@ -28,6 +29,13 @@ def read_tree(netlist):
             clock, output = "A_CLK", None
         elif name.startswith(("clkbuf_", "delaybuf_", "clkload")):
             clock, output = "A", "X"
+        elif cell.startswith("inv_"):
+            # The library implements a falling-edge flop with an inverter
+            # on CLK. Keep only inverters reached from a real clock sink.
+            pins = dict(re.findall(r"\.(\w+)\(\s*([^\s)]+)\s*\)", body))
+            if "Y" in pins:
+                inverters[pins["Y"]] = (name, cell, pins["A"])
+            continue
         else:
             continue
         pins = dict(re.findall(r"\.(\w+)\(\s*([^\s)]+)\s*\)", body))
@@ -39,6 +47,14 @@ def read_tree(netlist):
             if net in sources:
                 raise ValueError(f"Multiple drivers on {net}")
             sources[net] = name
+    pending = [clk for _, clk, _ in loads.values()]
+    while pending:
+        clk = pending.pop()
+        if clk not in sources and clk in inverters:
+            name, cell, parent = inverters[clk]
+            sources[clk] = name
+            loads[name] = (cell, parent, None)
+            pending.append(parent)
     return {n: (cell, sources[clk], q) for n, (cell, clk, q) in loads.items()}
 
 
@@ -114,22 +130,61 @@ def plan(tree):
     return sorted(bypass), sorted(small)
 
 
+def launch_taps(tree):
+    """Advance only lane 1's long SNI output paths by two CTS levels.
+
+    Its falling-edge cells have input slack to spare. Keep both inverters
+    on the same packet register tree and preserve every rising-edge sink.
+    """
+    taps = {}
+    for _, inv, q in tree.values():
+        if q not in ("lane1.stream.sni_enable", "lane1.stream.sni_data"):
+            continue
+        cell, node, _ = tree[inv]
+        if not cell.startswith("inv_"):
+            raise ValueError(f"Missing SNI inverter for {q}")
+        while node.startswith("clkbuf_") and not node.startswith("clkbuf_regs_"):
+            node = tree[node][1]
+        if not node.startswith("clkbuf_regs_"):
+            raise ValueError(f"Missing SNI register clock root for {q}")
+        taps[inv] = node
+    return taps
+
+
 def write_plan(netlist, directory):
-    bypass, small = plan(read_tree(Path(netlist).read_text()))
+    tree = read_tree(Path(netlist).read_text())
+    bypass, small = plan(tree)
+    (Path(directory) / "launch_taps.txt").write_text("".join(
+        f"{inv} {src}\n" for inv, src in sorted(launch_taps(tree).items())))
     for filename, names in (("bypass.txt", bypass), ("resize.txt", small)):
         (Path(directory) / filename).write_text("".join(name + "\n" for name in names))
 
 
-def verify(before, after):
+def verify(before, after, *, launch_eco=False):
     """Require exactly the planned substitutions and bypasses."""
     bypass, small = plan(before)
     expected = before.copy()
+    for inv, source in launch_taps(before).items():
+        expected[inv] = (before[inv][0], source, None)
     for name in bypass:
         del expected[name]
     for name, (cell, driver, q) in expected.items():
         if driver in bypass:
             driver = before[driver][1]
         expected[name] = ("buf_1" if name in small else cell, driver, q)
+    if launch_eco:
+        for lane in ("lane0", "lane1"):
+            for signal in ("sni_data", "sni_enable"):
+                (inv,) = (parent for _, parent, q in before.values()
+                          if q == f"{lane}.stream.{signal}")
+                if not before[inv][0].startswith("inv_"):
+                    raise ValueError(f"Missing launch inverter at {lane}.{signal}")
+                expected[inv] = before[inv][0], f"{lane}.packet_gate", None
+        for name in ("clkbuf_leaf_1_core_clk", "clkbuf_1_1_1_core_clk"):
+            cell, parent, q = expected[name]
+            if cell != "buf_2":
+                raise ValueError(f"Unexpected SNI branch drive at {name}")
+            expected[name] = "buf_4", parent, q
     if expected != after:
         bad = sorted(n for n in expected.keys() | after.keys() if expected.get(n) != after.get(n))
         raise ValueError(f"Unplanned clock tree changes at {bad[:5]}")

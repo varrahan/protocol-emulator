@@ -1,0 +1,4 @@
+protocol pulse_tx {
+    clock 60MHz;
+    use custom.pulse_tx(pin=P0, period=75cycles, zero_high=350ns, one_high=700ns);
+}

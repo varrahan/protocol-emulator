@@ -1,0 +1,4 @@
+protocol ps2_rx {
+    clock 60MHz;
+    use custom.ps2_rx(timeout=65535cycles);
+}

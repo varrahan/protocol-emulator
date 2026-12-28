@@ -1,0 +1,4 @@
+protocol spi_responder {
+    clock 60MHz;
+    use spi.responder(base=0xa0, replies=0x3ca5c35a, default=0xff);
+}

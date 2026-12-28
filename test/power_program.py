@@ -3,8 +3,7 @@
 from pathlib import Path
 import sys
 
-from examples.programs import EXAMPLES
-from tools.assembler import Program, pattern
+from pec import BUILT, PROGRAMS, assemble
 
 
 RECEIVE = ("usb_rx", "ether_rx")
@@ -30,42 +29,45 @@ def receive_wave(name):
 
 
 def program(name):
-    p = Program()
+    p = []
     if name in RECEIVE:
         usb = name == "usb_rx"
-        p.link("usb" if usb else "ethernet")
-        p.receive_packet(512, 10 if usb else 64)
-        p.emit("tx", hit=0)
+        p.append(f"link mode={'usb' if usb else 'ethernet'}")
+        p.append(f"receive_packet address=512 capacity={10 if usb else 64}")
+        p.append("nop when=tx hit=0")
     elif name in ("usb_data", "ether_frame"):
         usb = name == "usb_data"
         payload = payload_for(usb)
-        p.link("usb" if usb else "ethernet")
+        p.append(f"link mode={'usb' if usb else 'ethernet'}")
         for i in range(0, len(payload), 4):
-            p.store_packet(512+i, payload[i:i+4])
-        p.send_packet(512, len(payload), pid=0xc3 if usb else 0)
-        p.emit("tx", hit=0)  # Park after the packet and mandatory gap.
+            p.append(f"store_packet address={512 + i} data={payload[i:i + 4].hex()}")
+        p.append(f"send_packet address=512 length={len(payload)} pid={195 if usb else 0}")
+        p.append("nop when=tx hit=0")  # Park after the packet and mandatory gap.
     elif name == "delay":
-        p.emit("after", 4096, pins="---1")
-        p.emit("after", 4096, pins="---0", hit=0)
+        p.append("nop when=after:4096 pins=---1")
+        p.append("nop when=after:4096 pins=---0 hit=0")
     elif name in ("guard", "pin", "capture", "combined"):
         if name in ("guard", "combined"):
-            p.watch(timeout=8192, on_timeout="expired")
+            p.append("watch timeout=8192 on_timeout=expired")
         if name == "pin":
-            p.watch(abort=pattern("1---"), on_abort="expired")
+            p.append("watch abort=1--- on_abort=expired")
         if name in ("capture", "combined"):
-            p.capture(0)
-            p.emit("pins", pattern("1---"), op="cmp")
+            p.append("capture pin=P0")
+            p.append("cmp R0 when=pins:1---")
         else:
-            p.emit("pins", pattern("---1"), op="cmp")
-        p.label("expired")
-        p.emit(op="halt")
+            p.append("cmp R0 when=pins:---1")
+        p.append("expired:")
+        p.append("halt")
     else:
-        return EXAMPLES[name]()
-    return p
+        if name not in PROGRAMS:
+            raise ValueError(f'Unknown program {name}')
+        return (BUILT / 'stdlib' / f'{name}.bin').read_bytes()
+    return assemble(p)
 
 
 if __name__ == "__main__":
-    words = program(sys.argv[1]).words()
+    image = program(sys.argv[1])
+    words = [int.from_bytes(image[i:i+8], "big") for i in range(0, len(image), 8)]
     with open(sys.argv[2], "w") as f:
         for word in words:
             print(f"{word:016x}", file=f)

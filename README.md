@@ -8,7 +8,89 @@ and RX FIFOs, parallel pin and timeout guards, autonomous shifting and an indepe
 change timing, pin roles or message handling. The chip starts empty after reset.
 
 [Datasheet](docs/info.md) · [Architecture and rule format](docs/architecture.md) ·
-[Programs](examples/programs.py) · [Tests](test/README.md) · [Physical design](docs/sram-banks.md) · [SRAM power audit](docs/sram-power-audit.md)
+[Protocol language](docs/language.md) · [Standard library](docs/stdlib.md) ·
+[Behavior trees](docs/behavior-trees.md) ·
+[Assembly language](docs/assembly.md) ·
+[Simulator and debugger](docs/simulator.md) ·
+[Programs](examples/stdlib) · [Tests](test/README.md) · [Physical design](docs/sram-banks.md) · [SRAM power audit](docs/sram-power-audit.md)
+
+## Write a protocol
+
+The [Rust compiler](crates/compiler/src/lib.rs) translates `.pe` files to readable
+assembly and passes it to the [native assembler](docs/assembly.md#rust-assembler).
+Run `make` from the repository root with Rust 1.75 or later and Cargo.
+It builds `target/release/pec` and writes assembly and ready-to-load binaries
+for all [library examples](examples/stdlib) to `target/release/stdlib/`.
+Only the binary goes on the chip. To build just the host tool, use `make toolchain`.
+Try the [SPI responder](examples/spi_responder.pe) or [running sum](examples/spi_accumulator.pe).
+
+```sh
+make
+target/release/pec compile examples/spi_responder.pe
+target/release/pec compile examples/spi_responder.pe -o responder.asm
+target/release/pec assemble responder.asm -o responder.bin
+```
+
+Use `-o responder.bin` on the compiler to write the image directly. The
+responder produces the same 112 bytes as the handwritten assembly and its
+[golden image](test/golden/spi_responder.bin). See the [language guide](docs/language.md) for pin assignments, timing,
+conditions, loops and byte variables. The [optimizer](docs/optimization.md)
+preserves pin timing while combining compatible instructions and reusing
+registers. Compare row counts, SRAM allocation and clock bounds with
+
+```sh
+target/release/pec compile examples/buffer_check.pe --report
+target/release/pec compile examples/buffer_check.pe --report --no-opt
+```
+
+## Verify and benchmark the toolchain
+
+The Rust compiler and assembler run without Python. Use `make check-golden`
+to rebuild the library and verify all 23 images against the checksums in
+[test/golden](test/golden). The [toolchain tests](test/README.md#rust-compiler)
+also compare the bytes directly, with optimization enabled and disabled.
+The RTL tests load the new binaries through the chip's host interface.
+Use the project Python environment for the CLI tests, RTL and benchmarks.
+
+```sh
+make check-golden
+make test-rust
+make test
+make benchmark-compiler
+make benchmark-rust
+```
+
+## Use a standard library program
+
+The [standard library](docs/stdlib.md) supplies UART, SPI, I²C, low-speed USB,
+Ethernet and custom drivers. Each [example](examples/stdlib) builds a complete
+channel image. For example, change the address or rate in the I²C writer
+and compile it with the same command used for a custom protocol.
+
+```sh
+target/release/pec compile examples/stdlib/i2c_400k.pe --report -o writer.bin
+target/release/pec compile examples/stdlib/usb_button.pe -o button.asm
+target/release/pec compile examples/stdlib/raw_rx.pe -o receiver.bin
+```
+
+Use [inline UART and pulse operations](docs/stdlib.md#inline-operations) to
+combine outputs with your own loop, conditions and timing budget.
+
+## Simulate and debug
+
+Run the compiled bytes in Python, inspect a command in the debugger or
+open a saved waveform in a browser. Use Python 3.11 or later. The simulator
+uses `pec` for `.pe` and `.asm` files. Raw `.bin` files need only Python.
+
+```sh
+python3 -m tools.simulator examples/spi_responder.pe --spi 0xA1 0x07 --html responder.html
+python3 -m tools.simulator examples/spi_accumulator.pe --spi 0x81 0x7F 1 --vcd sum.vcd
+python3 -m tools.simulator examples/spi_responder.pe --spi 0xA1 --debug
+```
+
+The first command should print `0xA1 -> 0xA5` and `0x07 -> 0xFF`. See
+[simulation and debugging](docs/simulator.md) for breakpoints, input files,
+the waveform viewer, hardware coverage and RTL comparisons.
 
 ## Revision 4 packet engines
 
@@ -19,14 +101,23 @@ serialization, clock recovery, stuffing and serial CRC updates. Programs
 decide which packets to accept and how to respond.
 
 ```sh
-python3 -m tools.assembler usb_button -o usb_button.bin
-python3 -m tools.assembler sni_reply -o sni_reply.bin
-python3 -m tools.assembler sni_match -o sni_match.bin
+target/release/pec assemble usb_button -o usb_button.bin
+target/release/pec assemble sni_reply -o sni_reply.bin
+target/release/pec assemble sni_match -o sni_match.bin
 ```
 
 The HID example is self-contained on one lane. For the serial Ethernet
 responder load `sni_reply` on lane 0 and `sni_match` on lane 1 and start
-both together. Use an external transceiver or PHY for board testing.
+both together. See the [round-trip delay sweep](docs/sni-delay.md),
+[per-pad skew tests](docs/sni-skew.md), [hold repair](docs/sni-hold.md)
+and [full GDS and Ethernet verification](docs/sni-gds.md).
+Both supply rails pass connectivity checks after SRAM stripe extension
+and again after routing and fill.
+At 60 MHz the route passes setup and hold at all three corners with
+45–55% duty and ±125 ps core edge jitter. Minimum hold slack is 117.2 ps.
+The smallest measured PHY setup margin is 1.689 ns with a nominal 10 ns
+pad and mux loop and ±2 ns independent path skew.
+Use an external transceiver or PHY for board testing.
 These examples target digital interfaces and require board validation.
 See [packet programming and wiring](docs/packets.md) and
 [revision 4 verification](docs/sram-banks.md). The [packet power study](docs/packet-power.md)
@@ -34,7 +125,7 @@ explains the register activity that motivated the four write banks.
 
 ### Earlier instruction formats
 
-Use `Program.transfer` for timed, edge-driven or clock-stretched transfers,
+Use `transfer` for timed, edge-driven or clock-stretched transfers,
 `wait_level` for consecutive synchronized samples, `pulses` for data-dependent
 output widths and `capture` for autonomous input measurement. Program images
 with these descriptors need engine revision 3. The loader checks the hardware
@@ -68,14 +159,17 @@ drives the reply. Command `0xA1` returns `0xA5`. No host transaction is
 needed between the two bytes. The same test then loads a running-sum target
 and exchanges eight commands without host intervention during the burst.
 
-To inspect the assembled table or produce raw images, run these commands
-from the repository root with Python 3.
+The assembler accepts a text file or a named library example. The
+[SPI responder assembly](examples/spi_responder.asm) produces the same
+14 rows as the frozen reference. See the [language guide](docs/assembly.md)
+for writing your own programs. Run these commands from the repository root
+after `make`.
 
 ```sh
-python3 -m tools.assembler spi_responder
-python3 -m tools.assembler spi_query -o query.bin
-python3 -m tools.assembler spi_responder -o responder.bin
-python3 -m tools.assembler spi_accumulator -o accumulator.bin
+target/release/pec assemble examples/spi_responder.asm
+target/release/pec assemble spi_query -o query.bin
+target/release/pec assemble examples/spi_responder.asm -o responder.bin
+target/release/pec assemble spi_accumulator -o accumulator.bin
 ```
 
 For a future board test, connect uio[0] to uio[4], [1] to [5], [2] to [6]
@@ -145,11 +239,17 @@ UART RX checks that the start bit is still low at its midpoint. A false
 start returns to idle. A low stop bit halts the receiver without queuing
 the byte.
 
-The I²C examples wait through clock stretching and publish 0 for success or
+The two I²C library examples wait through clock stretching and publish 0 for success or
 1 for NACK. After STOP, the program counts consecutive high SDA samples
 before the next write so the pull-up delay does not consume bus-free time.
 The examples assume a single controller and omit reads, arbitration and
 timeouts. Stop the channel through the host if the bus stays low.
+
+For a bounded write, compile the [I²C behavior tree](examples/i2c_tree.pe)
+with `target/release/pec compile examples/i2c_tree.pe --report -o writer.bin`.
+It handles one queued byte per START, issues STOP after ACK or NACK, and
+reports 2 on timeout. See [behavior trees](docs/behavior-trees.md) for
+deadline timing, host results and the RTL test.
 
 Both SPI targets monitor deselection and a 1 ms
 frame deadline in parallel with their ordinary rules. They release all
@@ -163,7 +263,7 @@ The board adapter has not been exercised on fabricated hardware.
 
 ## Receive PS/2 frames
 
-Run `python3 -m tools.assembler ps2_rx -o ps2_rx.bin` and load the image
+Run `target/release/pec assemble ps2_rx -o ps2_rx.bin` and load the image
 on either channel. Connect the device clock to P0 and data to P1. Use
 pull-ups and a level shifter for signals above the board's 3.3 V I/O level.
 Start the channel and read raw bytes with `chip.receive(channel)`.
@@ -190,13 +290,13 @@ decoding are outside this example.
 
 Run commands from the repository root on the Linux filesystem in Ubuntu 24.04
 (x86-64). The local flow runs directly in WSL with no Docker daemon.
-Use Git, Make, Python 3.12, [uv](https://docs.astral.sh/uv/), Icarus Verilog,
+Use Git, Make, Rust 1.75 or later, Cargo, Python 3.12, [uv](https://docs.astral.sh/uv/), Icarus Verilog,
 Verilator and the Cairo runtime. For physical builds also install curl,
 `bubblewrap` and `squashfs-tools`.
 
 ```sh
 make setup          # First run or after dependency changes
-make check          # Validate docs and ports, generate config, lint and run RTL tests
+make check          # Validate config, lint, compare binaries and run the tool and RTL tests
 ```
 
 For the full flow, allow about 10 GB of free space for the tools and physical build.
@@ -231,6 +331,31 @@ Rebuild after changing the design before running the last two commands.
 The build records the current Git HEAD. Use a clean committed revision for
 a submission build. Local commands do not publish or submit the project.
 The [workflows](.github/workflows) run on GitHub after a push.
+
+### Clean local outputs
+
+Run cleanup on its own from the repository root in Ubuntu or WSL.
+
+```sh
+make clean DRY_RUN=1                # Preview without deleting files
+make clean                          # Remove temporary files and reports older than 7 days
+make clean CLEAN_DAYS=30 DRY_RUN=1  # Preview with longer report retention
+```
+
+Cleanup removes Python and pytest caches, Cargo debug and temporary outputs,
+`test/sim_build`, the copied gate netlist, FIFO simulation binary, test results
+and testbench waveforms. The age limit applies to loose logs, XML results,
+waveforms and simulation binaries in `test/output` and to the default benchmark,
+hold, power, SRAM audit and SNI core timing reports. A recent file or an
+unrecognized file type keeps the entire report directory. Use `CLEAN_DAYS=0`
+to include fresh reports.
+
+The [cleanup script](scripts/clean.py) leaves `test/golden`, `target/release`,
+installed tools, virtual environments, the PDK, generated design configurations,
+`runs`, `tt_submission` and custom study folders in place. It skips tracked
+paths and symlinks. Cleanup stops if it detects a running build or an open
+output. New Make invocations wait for cleanup using `flock`. For jobs started
+outside Make, detection depends on processes visible in Linux `/proc`.
 
 ## Credits and disclosure
 

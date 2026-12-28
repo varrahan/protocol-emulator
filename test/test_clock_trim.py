@@ -94,6 +94,112 @@ def test_parse_clock_nets():
     assert tree["lane0.sram"][1] == "clkbuf_root"
 
 
+def test_sni_launch_clocks():
+    from scripts.check_clocks import clock_sources
+    netlist = r"""
+ sg13cmos5l_lgcp_1 \lane0.packet_gate  (.CLK(clk), .GCLK(pkt));
+ sg13cmos5l_buf_2 clkbuf_leaf (.A(pkt), .X(leaf));
+ sg13cmos5l_inv_1 inv_clk (.A(leaf), .Y(neg));
+ sg13cmos5l_inv_1 inv_data (.A(data), .Y(other));
+ sg13cmos5l_dfrbpq_1 tx (.CLK(neg), .D(data), .Q(\lane0.stream.sni_data ));
+ sg13cmos5l_dfrbpq_1 en (.CLK(neg), .D(other), .Q(\lane0.stream.sni_enable ));
+ sg13cmos5l_dfrbpq_1 rx (.CLK(leaf), .D(d), .Q(\lane0.stream.level ));
+"""
+    tree = read_tree(netlist)
+    assert tree["inv_clk"] == ("inv_1", "clkbuf_leaf", None)
+    assert tree["tx"][1] == tree["en"][1] == "inv_clk"
+    assert "inv_data" not in tree
+    flops, _ = clock_sources(netlist)
+    assert len(flops) == 3 and set(flops.values()) == {"lane0.packet_gate"}
+    for a, b in ((".CLK(neg)", ".CLK(leaf)"), (".CLK(leaf)", ".CLK(neg)")):
+        with pytest.raises(ValueError, match="Wrong clock edge"):
+            clock_sources(netlist.replace(a, b, 1))
+
+
+def test_launch_taps(tmp_path):
+    from scripts.clock_trim import launch_taps, write_plan
+    from scripts.select_holds import preview_trim
+
+    netlist = tmp_path / "clock.v"
+    cells = [" sg13cmos5l_buf_8 clkbuf_main (.A(clk), .X(main));",
+             " sg13cmos5l_lgcp_1 core_gate (.CLK(main), .GCLK(core));"]
+    for i in range(2):
+        cells.append(f" sg13cmos5l_lgcp_1 lane{i}.packet_gate (.CLK(core), .GCLK(pkt{i}));")
+    for i, net in enumerate(("clk", "core", "pkt0", "pkt1")):
+        for j in range(12):
+            cells.append(f" sg13cmos5l_buf_2 delaybuf_{i}_{j} (.A({net}), .X(d{i}_{j}));")
+            net = f"d{i}_{j}"
+        cells.append(f" sg13cmos5l_buf_2 clkbuf_regs_{i} (.A({net}), .X(tree{i}));")
+    for i in range(2):
+        cells.extend([
+            f" sg13cmos5l_buf_2 clkbuf_leaf{i} (.A(tree{i+2}), .X(pos{i}));",
+            f" sg13cmos5l_inv_1 inv{i} (.A(pos{i}), .Y(neg{i}));",
+            f" sg13cmos5l_dfrbpq_1 ff{i} (.CLK(neg{i}), .Q(lane{i}.stream.sni_data));",
+            f" sg13cmos5l_dfrbpq_1 rx{i} (.CLK(pos{i}), .Q(lane{i}.stream.level));",
+        ])
+    netlist.write_text("\n".join(cells))
+    tree = read_tree(netlist.read_text())
+    assert launch_taps(tree) == {"inv1": "clkbuf_regs_3"}
+    write_plan(netlist, tmp_path)
+    assert (tmp_path / "launch_taps.txt").read_text() == "inv1 clkbuf_regs_3\n"
+    preview = tmp_path / "preview.v"
+    bypass = preview_trim(netlist, preview)
+    after = read_tree(preview.read_text())
+    for name in bypass:
+        for n, (cell, parent, q) in list(after.items()):
+            if parent == name:
+                after[n] = cell, tree[name][1], q
+        del after[name]
+    assert verify(tree, after)
+    after["inv1"] = tree["inv1"]
+    with pytest.raises(ValueError, match="Unplanned"):
+        verify(tree, after)
+
+
+def test_early_packet_gate_launch():
+    tree = example()
+    for name in ("clkbuf_leaf_1_core_clk", "clkbuf_1_1_1_core_clk"):
+        tree[name] = ("buf_2", "core_gate", None)
+    for lane in range(2):
+        for signal in ("sni_data", "sni_enable"):
+            name = f"lane{lane}.stream.{signal}"
+            tree[name + "_inv"] = ("inv_1", f"clkbuf_regs_{lane + 2}", None)
+            tree[name + "_ff"] = ("dfrbpq_1", name + "_inv", name)
+    cuts, small = plan(tree)
+    after = {}
+    for name, (cell, parent, q) in tree.items():
+        if name in cuts:
+            continue
+        if parent in cuts:
+            parent = tree[parent][1]
+        if name in small:
+            cell = "buf_1"
+        if name.endswith("_core_clk"):
+            cell = "buf_4"
+        if name.endswith("_inv"):
+            parent = name.split(".")[0] + ".packet_gate"
+        after[name] = cell, parent, q
+    assert verify(tree, after, launch_eco=True)["buf_4"] == 2
+    for name in ("lane0.stream.sni_enable_inv", "lane1.stream.sni_data_inv",
+                 "clkbuf_leaf_1_core_clk"):
+        with pytest.raises(ValueError, match="Unplanned"):
+            verify(tree, {**after, name: tree[name]}, launch_eco=True)
+
+
+def test_local_cancel_logic():
+    from itertools import product
+    from scripts.sni_launch import evaluate, parse
+
+    cells, drivers = parse("""
+ sg13cmos5l_nor3_2 watch (.A(a), .B(b), .C(c), .Y(allowed));
+ sg13cmos5l_nor2b_2 keep (.A(d), .B_N(allowed), .Y(running));
+ sg13cmos5l_and2_2 drive (.A(running), .B(e), .X(valid));
+""")
+    for a, b, c, d, e in product((0, 1), repeat=5):
+        values = dict(zip("abcde", (a, b, c, d, e)))
+        assert evaluate("valid", values, cells, drivers) == (e and not (a or b or c or d))
+
+
 def test_split_memory_ownership():
     from scripts.check_clocks import check_sram_clocks
     tree = example()

@@ -34,7 +34,12 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Build pec and verify channel images before gate simulation
+        run: make rtl-programs
+
       - name: GL test
+        env:
+          PROGRAMS_READY: '1'
         uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
 
   viewer:

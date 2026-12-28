@@ -2,7 +2,7 @@
 """RTL instrumentation. Physical gate checks run independently on the netlist."""
 import cocotb
 from cocotb.triggers import RisingEdge
-from test import Board, EXAMPLES, Program, pattern
+from test import Board, library_example
 
 
 def storage_clocks(q):
@@ -28,9 +28,10 @@ async def gated_activity(dut):
 
     monitors = [cocotb.start_soon(monitor(i, net))
                 for i, clocks in enumerate(nets) for net in clocks]
-    p = EXAMPLES["spi_mode0"]()
+    p = library_example("spi_mode0")
+    nibbles = 2 * len(p.image())
     await b.load(0, p)
-    assert counts[0] == 1 + 16 * len(p.rows)
+    assert counts[0] == 1 + nibbles
     initial = counts.copy()
     await b.cycles(128)
     assert counts == initial, "stopped channel clocked"
@@ -58,14 +59,14 @@ async def gated_activity(dut):
         reads += int(ch.enable_lo.value) & int(ch.sram_lo.A_REN.value)
         await b.cycles()
     assert reads == 1 + 3*3  # idle setup plus pull, descriptor and push per byte
-    assert counts[:3] == [1 + 16 * len(p.rows), 2, 2]
+    assert counts[:3] == [1 + nibbles, 2, 2]
     # One setup, then pull + issue + 16 SCK edges + push per byte.
     assert counts[4] - initial[4] == 1 + 3*19
     # Each byte has one issue, 96 phase clocks and a six-clock timed row.
     assert counts[5] - initial[5] == 3*103
     assert await b.command(7, 13) == 3
     await b.command(1, 0)
-    assert counts[0] == 2 + 16 * len(p.rows)
+    assert counts[0] == 2 + nibbles
     for task in monitors:
         task.cancel()
 
@@ -85,11 +86,11 @@ async def watchdog_activity(dut):
             counts[i] += 1
 
     tasks = [cocotb.start_soon(monitor(i)) for i in range(len(clocks))]
-    p = Program()
-    p.watch(timeout=1024, on_timeout="expired")
-    p.emit("pins", pattern("1---"), op="cmp", hit=1)
-    p.label("expired")
-    p.emit("tx", hit=2)
+    p = [
+        "watch timeout=1024 on_timeout=expired",
+        "cmp R0 when=pins:1--- hit=1",
+        "expired: nop when=tx hit=2",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     await b.cycles()
@@ -105,11 +106,11 @@ async def watchdog_activity(dut):
     assert counts == [1024, 1, 1]
 
     # A pin-only WATCH relies on the always-running input synchronizer.
-    p = Program()
-    p.watch(abort=pattern("1---"), on_abort="abort")
-    p.emit("tx", hit=1)
-    p.label("abort")
-    p.emit("tx", hit=2)
+    p = [
+        "watch abort=1--- on_abort=abort",
+        "nop when=tx hit=1",
+        "abort: nop when=tx hit=2",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     counts[:] = [0, 0, 0]
@@ -152,7 +153,7 @@ async def shared_clock_activity(dut):
     assert pulses == 2
 
     # One active lane must keep the shared tree running even in a TX wait.
-    await b.load(1, EXAMPLES["spi_mode0"]())
+    await b.load(1, library_example("spi_mode0"))
     await b.command(1, 1)
     before = pulses
     await b.cycles(64)
@@ -183,12 +184,13 @@ async def packet_clock_isolation(dut):
     watchers = [cocotb.start_soon(track(ch.packet_clk, i))
                 for i, ch in enumerate((top.lane0, top.lane1))]
     watchers.append(cocotb.start_soon(track(top.lane0.stream.count_clk, 2)))
-    p = Program()
-    p.emit("after", 120)
-    p.link("nrz", period=5)
-    p.store_packet(2012, b"data")
-    p.send_packet(2012, 4)
-    p.emit(op="halt")
+    p = [
+        "nop when=after:120",
+        "link mode=nrz period=5",
+        "store_packet address=2012 data=64617461",
+        "send_packet address=2012 length=4",
+        "halt",
+    ]
     await b.load(0, p)
     await b.command(1, 1)
     before = ticks.copy()
@@ -212,7 +214,7 @@ async def fifo_bank_clocks(dut):
     b = Board(dut)
     await b.reset()
     for lane, ch in enumerate((dut.user_project.lane0, dut.user_project.lane1)):
-        await b.load(lane, EXAMPLES["spi_mode0"]())
+        await b.load(lane, library_example("spi_mode0"))
         tx, rx = [], []
         tx_clks, rx_clks = storage_clocks(ch.txq), storage_clocks(ch.rxq)
         banks = len(tx_clks)

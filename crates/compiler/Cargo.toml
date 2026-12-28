@@ -1,0 +1,10 @@
+[package]
+name = "pe-compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pe-assembler = { path = "../assembler" }
+pe-isa = { path = "../isa" }

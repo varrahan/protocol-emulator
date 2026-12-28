@@ -1,0 +1,20 @@
+// Keep a running sum across transactions. START resets the sum to zero.
+protocol SPIAccumulator {
+    clock 60MHz;
+    input  SCK  = P0;
+    input  MOSI = P1;
+    output MISO = P2;
+    input  CS   = P3;
+    var sum = 0;
+
+    loop {
+        wait CS == LOW && SCK == LOW;
+        abort when CS == HIGH;
+        timeout 1ms;
+
+        let command = spi.receive(8);
+        sum += command;
+        spi.send(sum);
+        wait CS == HIGH;
+    }
+}

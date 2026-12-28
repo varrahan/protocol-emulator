@@ -1,6 +1,8 @@
 # IHP physical design for revision 3
 
-For the latest revision 4 layout, see [split SRAM results](sram-banks.md).
+For the revision 4 layout, see [split SRAM results](sram-banks.md)
+and [power-grid checks](sni-grid.md). The verification sequence and
+marker counts below describe the earlier two-macro build.
 
 The 8 × 4 tile outline is 1724.16 × 710.64 µm. This local WSL build
 targets `ttihp27a` on `ihp-sg13cmos5l` using LibreLane 3.1.0rc1.

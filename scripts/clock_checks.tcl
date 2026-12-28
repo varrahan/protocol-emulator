@@ -8,6 +8,7 @@ read_spef $::env(PARASITICS)
 read_sdc $::env(CONSTRAINTS)
 # Report sink arrival spread separately from the path-based skew metrics.
 report_clock_latency -digits 6
+report_worst_slack -min -digits 6
 set pins [get_pins *gate/GATE]
 foreach kind {min max} {
     report_checks -to $pins -path_delay $kind -group_path_count 128 -endpoint_path_count 1 -digits 6 -format full_clock

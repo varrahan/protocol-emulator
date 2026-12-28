@@ -10,7 +10,7 @@ import subprocess
 
 from scripts.check_clocks import at_corner
 from scripts.hold_eco import GUARD_NS, PREVIEW_NS
-from scripts.clock_trim import plan, read_tree
+from scripts.clock_trim import launch_taps, plan, read_tree
 
 CELL = "sg13cmos5l_dlygate4sd3_1"
 TCL = Path(__file__).with_name("hold_paths.tcl")
@@ -65,7 +65,8 @@ def clears_guard(score, master):
 # The actual post-route guard uses the final SPEF without these overrides.
 def preview_trim(netlist, out):
     text = netlist.read_text()
-    bypass, small = plan(read_tree(text))
+    tree = read_tree(text)
+    bypass, small = plan(tree)
     remaining = set(small)
 
     def resize(match):
@@ -78,6 +79,14 @@ def preview_trim(netlist, out):
     preview = re.sub(r"\bsg13cmos5l_buf_2\s+(\S+)\s+\(", resize, text)
     if remaining:
         raise ValueError(f"Missing trim drivers {sorted(remaining)}")
+    # Include the same falling-edge clock connections in the hold screen.
+    for inv, source in launch_taps(tree).items():
+        buf = re.search(r"^ sg13cmos5l_buf_2 " + re.escape(source) +
+                        r"\s+\([^;]*\.X\(([^)]+)\)", text, re.M)
+        pattern = r"(^ sg13cmos5l_inv_\d+ " + re.escape(inv) + r"\s+\([^;]*\.A\()[^)]+"
+        preview, count = re.subn(pattern, lambda m: m[1] + buf[1], preview, flags=re.M)
+        if count != 1:
+            raise ValueError(f"Missing launch clock {inv}")
     out.write_text(preview)
     return bypass
 
@@ -131,6 +140,31 @@ def one_per_destination(scores, sinks):
     return chosen
 
 
+def launch_buffers(reports, layout):
+    """Double slow fanout buffers only where the next size fits in place."""
+    stages = {}
+    for report in reports:
+        for delay, name, drive in re.findall(
+            r"^\s*([0-9.]+)\s+[0-9.]+ [v^] (fanout\d+)/X \(sg13cmos5l_buf_([12])\)",
+            report, re.M
+        ):
+            if float(delay) >= 0.300:
+                stages[name] = int(drive)
+    rows = {}
+    for name, x, y in re.findall(
+        r"^    - (\S+) \S+ .*?\+ (?:PLACED|FIXED) \( (\d+) (\d+) \)", layout, re.M
+    ):
+        rows.setdefault(y, []).append((int(x), name))
+    # SG13 CMOS 5L x2 and x4 widths in DEF units (1,000 per micron).
+    selected = {}
+    for row in rows.values():
+        row.sort()
+        for (x, name), (right, _) in zip(row, row[1:]):
+            if name in stages and right - x >= {1: 2400, 2: 3840}[stages[name]]:
+                selected[name] = stages[name]
+    return selected
+
+
 def select(out, corners, libs, memory, nl, spef, layout):
     """Reject cumulative over-pruning, including multiple cells on one path."""
     loads = local_loads(layout)
@@ -141,6 +175,8 @@ def select(out, corners, libs, memory, nl, spef, layout):
     sinks = {name: set() for name in candidates}
     preview = out / "trim-preview.v"
     bypass = preview_trim(nl, preview)
+    launch = [f"{name}/D" for name, (_, _, q) in read_tree(nl.read_text()).items()
+              if q and q.endswith((".stream.sni_data", ".stream.sni_enable"))]
 
     def evaluate(stage, names):
         sdf = out / f"{stage}.sdf"
@@ -156,6 +192,8 @@ def select(out, corners, libs, memory, nl, spef, layout):
                 env["HOLD_DESTINATIONS"] = "1"
             else:
                 env["HOLD_MASK"] = str(sdf)
+            if stage == "trim" and launch:
+                env["SNI_LAUNCH"] = " ".join(launch)
             path = out / f"{stage}-{corner}.rpt"
             with path.open("w") as log:
                 subprocess.run(["sta", "-no_init", "-exit", str(TCL)], env=env, stdout=log,
@@ -208,8 +246,11 @@ def select(out, corners, libs, memory, nl, spef, layout):
     if not keep:
         raise ValueError("No hold candidates passed the combined screen")
     projected, _ = evaluate("trim", keep)
-    # Allow 30 ps for parasitic and slew differences when routing the
-    # combined clock and data changes. Retain one removal per destination.
+    reports = ((out / f"trim-{corner}.rpt").read_text() for corner in corners)
+    drivers = launch_buffers(reports, layout.read_text())
+    (out / "launch.txt").write_text("".join(
+        f"{name} {drive}\n" for name, drive in sorted(drivers.items())))
+    # Include the routing reserve. Retain one removal per destination.
     keep = {n for n in keep if projected[n] >= PREVIEW_NS}
     if not keep:
         raise ValueError("No hold candidates passed the trimmed-clock screen")

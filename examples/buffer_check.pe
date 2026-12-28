@@ -1,0 +1,27 @@
+// Copy a byte between SRAM banks. P0 marks the check, P1 indicates success.
+protocol BufferCheck {
+    clock 60MHz;
+    output MARK = P0;
+    output OK = P1;
+    buffer scratch[8];
+    var staged = 0;
+    var checked = 0;
+
+    loop {
+        scratch[0] = 0xA5;
+        let first = scratch[0];
+        staged = first;
+        scratch[7] = staged;
+
+        let last = scratch[7];
+        checked = last;
+        MARK = HIGH;
+        if last == checked {
+            if last == 0xA5 {
+                OK = HIGH;
+            }
+        }
+        delay 100ns;
+        MARK = LOW;
+    }
+}

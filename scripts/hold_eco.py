@@ -6,8 +6,9 @@ import math
 import re
 
 GUARD_NS = 0.110
-# Keep additional margin for estimating a post-trim layout on pre-trim RC.
-PREVIEW_NS = GUARD_NS + 0.030
+# Re-extraction after the SNI clock changes reduced one projected margin
+# by 46.6 ps. Reserve 50 ps while screening on the pre-trim parasitics.
+PREVIEW_NS = GUARD_NS + 0.050
 
 
 def primary_net(path):
@@ -69,6 +70,45 @@ def check_selection(step, removed):
     print(f"Verified {len(touched)} distinct destinations at the {GUARD_NS*1000:g} ps screen.")
 
 
+def check_margin(run, final):
+    """Match both sides of each added delay to the original driver and sink."""
+    step, = run.glob("*-project-padhold")
+    original, = run.glob("*-project-routeclocks/*.def")
+    names = (step / "added.txt").read_text().split()
+    targets = (step / "targets.txt").read_text().split()
+    if (len(names) != len(targets) or len(set(names)) != len(names)
+            or len(set(targets)) != len(targets)
+            or not all(re.fullmatch(r"hold_margin_\d+", n) for n in names)):
+        raise ValueError("Invalid post-trim hold selection")
+
+    def signals(path):
+        nets = path.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+        for header in re.findall(r"^    - \S+ (.*?)\+ USE SIGNAL", nets, re.M):
+            yield {f"{cell}/{pin}" for cell, pin in re.findall(r"\( (\S+) (\S+) \)", header)}
+
+    wanted = set(targets)
+    drivers = {}
+    for pins in signals(original):
+        for target in pins & wanted:
+            if len(pins) != 2 or target in drivers:
+                raise ValueError(f"Shared or duplicate hold target {target}")
+            drivers[target], = pins - {target}
+    if drivers.keys() != wanted:
+        raise ValueError("Missing original post-trim hold target")
+    links = {}
+    for pins in signals(final):
+        for pin in pins:
+            if pin.startswith("hold_margin_"):
+                if len(pins) != 2 or pin in links:
+                    raise ValueError(f"Invalid post-trim connection at {pin}")
+                links[pin], = pins - {pin}
+    if set(links) != {f"{n}/{p}" for n in names for p in ("A", "X")} or {
+        links[n + "/X"]: links[n + "/A"] for n in names
+    } != drivers:
+        raise ValueError("Post-trim hold repair changed a data path")
+    return set(names)
+
+
 def check_eco(run):
     first, = run.glob("*-openroad-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
@@ -82,9 +122,11 @@ def check_eco(run):
     after = set(pattern.findall(result.read_text()))
     step, = run.glob("*-project-prunehold")
     added = (step / "added.txt").read_text().split() if (step / "added.txt").exists() else []
-    if (not after or before - after != selected(run) or after - before != set(added)
+    delayed = check_margin(run, final)
+    if (not after or before - after != selected(run) or after - before != set(added) | delayed
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")
     check_selection(step, before - after)
     print(f"Primary clock preserved across {len(ref[2])} route records. "
-          f"Pruned {len(before-after)} of {len(before)} holds, added {len(added)}, {len(after)} remain.")
+          f"Pruned {len(before-after)} of {len(before)} holds, added {len(added)} before trim "
+          f"and {len(delayed)} after trim, {len(after)} remain.")
