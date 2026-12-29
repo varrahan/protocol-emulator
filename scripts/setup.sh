@@ -22,7 +22,7 @@ uv pip install --python .venv/bin/python -r test/requirements.txt -r tt/requirem
 
 # These match tt-gds-action@ttihp27a and LibreLane's IHP PDK hash.
 pdk_rev=e73adb4045731ddec21634146d536380057f6a26
-image_sha=4e70dd3d09b167c9e607f7611b9132d6b16ce5ebd6e447acb7e471db263521d7
+image_sha=6e995b852ed72927b5b00271672ce98a559147fbac1cbc6f945fdaf5627d3263
 bundle=".tools/librelane-$LIBRELANE_VERSION"
 image="$bundle.AppImage"
 if [[ $(uname -m) != x86_64 ]]; then

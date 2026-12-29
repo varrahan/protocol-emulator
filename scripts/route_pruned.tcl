@@ -22,4 +22,4 @@ proc repair_antennas {args} {
         foreach net $protected {$net setWireType FIXED}
     }
 }
-source $::env(SCRIPTS_DIR)/openroad/drt.tcl
+source [file join [file dirname [info script]] route_repair.tcl]

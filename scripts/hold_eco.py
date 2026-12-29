@@ -306,12 +306,12 @@ def check_margin(run, final):
 
 
 def check_eco(run):
-    first, = run.glob("*-openroad-detailedrouting/*.def")
+    first, = run.glob("*-*-detailedrouting/*.def")
     final, = run.glob("final/def/*.def")
     ref = clock_route(first, fixed=False)
     if ref != clock_route(final):
         raise ValueError("Primary clock routing changed during the ECO")
-    nl, = run.glob("*-openroad-detailedrouting/*.nl.v")
+    nl, = run.glob("*-*-detailedrouting/*.nl.v")
     result, = run.glob("final/nl/*.nl.v")
     pattern = re.compile(r"\b(sg13cmos5l_dlygate4sd[13]_1)\s+(hold\w+)\s+\(")
     before = {name for _, name in pattern.findall(nl.read_text())}

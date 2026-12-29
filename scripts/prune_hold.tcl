@@ -44,7 +44,7 @@ global_route -start_incremental
 # using the foundry default spacing. Keep the fixed input and every
 # unmarked clock on their original routing rules. Re-extract after CTS.
 if {[$block findNet waiting] ne "NULL"} {
-    set markers [glob -nocomplain -directory [file dirname $::env(STEP_DIR)] *-openroad-detailedrouting/*.drc]
+    set markers [glob -nocomplain -directory [file dirname $::env(STEP_DIR)] *-*-detailedrouting/*.drc]
     if {[llength $markers] == 1} {
         set f [open [lindex $markers 0] r]
         set issues [regexp -all -inline {net:[^[:space:]]+} [read $f]]

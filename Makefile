@@ -2,7 +2,7 @@
 export PDK := ihp-sg13cmos5l
 export PDK_ROOT := $(CURDIR)/pdk
 export PATH := $(CURDIR)/.venv/bin:$(PATH)
-export LIBRELANE_VERSION := 3.1.0rc1
+export LIBRELANE_VERSION := 3.1.0
 .DEFAULT_GOAL := programs
 TT := .venv/bin/python tt/tt_tool.py --pdk $(PDK)
 EDA := bash scripts/eda.sh

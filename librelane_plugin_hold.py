@@ -5,7 +5,7 @@ from pathlib import Path
 from librelane.common import Path as DesignPath
 from librelane.state import DesignFormat
 from librelane.steps import Step
-from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
+from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX, RepairAntennasPostDRT
 
 from scripts.balance_hold import write_balance
 from scripts.check_clocks import at_corner, fifo_paths, fifo_pin_list
@@ -27,8 +27,8 @@ class SeedRoute(DetailedRouting):
     name = "Seed Detailed Routing"
 
     def __init__(self, *args, **kwargs):
-        # The following stock DetailedRouting step performs antenna repair.
-        kwargs.update(DRT_OPT_ITERS=12, DRT_ANTENNA_REPAIR_ITERS=0)
+        # LibreLane 3.1 separates detailed routing from antenna repair.
+        kwargs["DRT_OPT_ITERS"] = 12
         super().__init__(*args, **kwargs)
 
     def run(self, state_in, **kwargs):
@@ -38,6 +38,20 @@ class SeedRoute(DetailedRouting):
         if not odb.is_file() or not odb.stat().st_size:
             raise ValueError("Missing first-pass detailed routing database")
         return {DesignFormat.ODB: DesignPath(str(odb))}, metrics
+
+
+@Step.factory.register()
+class RepairRoute(DetailedRouting):
+    """Repair antennas before extracting or protecting any more clocks."""
+    id = "Project.DetailedRouting"
+    name = "Resume Detailed Routing and Repair Antennas"
+    config_vars = DetailedRouting.config_vars + [
+        var for var in RepairAntennasPostDRT.get_all_config_variables()
+        if var.name.startswith("DRT_ANTENNA_REPAIR_")
+    ]
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "route_repair.tcl")
 
 
 @Step.factory.register()
@@ -71,7 +85,7 @@ class PruneHold(OpenROADStep):
 
 
 @Step.factory.register()
-class RoutePruned(DetailedRouting):
+class RoutePruned(RepairRoute):
     id = "Project.RoutePruned"
     name = "Route Pruned Data Nets"
     inputs = DetailedRouting.inputs + [DesignFormat.DEF]
@@ -247,7 +261,7 @@ class LocalFill(FillInsertion):
 
     def run(self, state_in, **kwargs):
         directory = Path(self.step_dir)
-        first, = directory.parent.glob("*-openroad-detailedrouting/*.def")
+        first, = directory.parent.glob("*-*-detailedrouting/*.def")
         with (directory / "freed.txt").open("w") as out:
             for x, y, orient in freed_sites(first, Path(state_in[DesignFormat.DEF])):
                 print(x, y, "R0" if orient == "N" else "MX", file=out)

@@ -406,7 +406,7 @@ make power          # Profile 20 gate-level workloads at all three corners
 ```
 
 The setup is project-local. [setup.sh](scripts/setup.sh) pins the support tools,
-PDK and the checksum of the [LibreLane release](https://github.com/librelane/librelane/releases/tag/3.1.0rc1).
+PDK and the checksum of the [LibreLane release](https://github.com/librelane/librelane/releases/tag/3.1.0).
 [eda.sh](scripts/eda.sh) uses a temporary Linux mount namespace to make the
 package's bundled tools available under `/nix` only for the command. This
 requires unprivileged user namespaces. No global Nix installation is needed.

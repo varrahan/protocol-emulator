@@ -10,7 +10,7 @@ from librelane.steps.openroad import DetailedRouting
 # Each tuple gives the optimization and antenna-repair iteration ceilings.
 EXPECTED = [
     ("Project.SeedRoute", 12, 0),
-    ("OpenROAD.DetailedRouting", 4, 3),
+    ("Project.DetailedRouting", 4, 3),
     ("Project.RoutePruned", 5, 3),
     ("Project.RouteClocks", 10, 3),
     ("Project.RouteCore", 64, 3),
@@ -26,7 +26,9 @@ def check_plan(path):
     for step in flow.Steps:
         if issubclass(step, DetailedRouting):
             cfg = step(flow.config, State()).config
-            plan.append((step.id, cfg["DRT_OPT_ITERS"], cfg["DRT_ANTENNA_REPAIR_ITERS"]))
+            if cfg["DRT_SEED"] != 42:
+                raise ValueError(f"Unexpected routing seed for {step.id}")
+            plan.append((step.id, cfg["DRT_OPT_ITERS"], cfg.get("DRT_ANTENNA_REPAIR_ITERS", 0)))
     if plan != EXPECTED:
         raise ValueError(f"Revision 6 routing plan changed. Expected {EXPECTED}, got {plan}")
     print("Verified six routing passes with antenna repair on the resume and all ECOs.")

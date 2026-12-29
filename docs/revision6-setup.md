@@ -171,11 +171,32 @@ route and exhausted the six-hour hosted build limit during clock repair.
 | Reroute the active core | 64 | 3 |
 | Reroute the hold and output driver repairs | 64 | 3 |
 
-The first pass hands only its OpenDB database to the stock detailed
-router. Intermediate routes may have violations. The final checks
-still require zero routing violations, antenna violations and LVS errors.
+The local build and [shuttle workflow](../.github/workflows/gds.yaml)
+pin LibreLane 3.1.0 and router seed 42. The first pass hands only its
+OpenDB database to the next pass. LibreLane 3.1.0 normally performs
+antenna repair in a separate step after detailed routing. Deferring all
+antenna work until the clocks were locked caused OpenROAD to fail
+while accounting for the fixed `clk_regs` net.
 
-An independent clean build from RTL with LibreLane 3.1.0rc1 reproduced
+The [routing script](../scripts/route_repair.tcl) checks antennas after
+each pass starting at the resume, repairs violations and reroutes the
+affected nets in the same OpenROAD session. The [clock protection
+script](../scripts/route_pruned.tcl) registers fixed clocks with the
+global router only while it accounts for antenna repair. The independent
+final antenna check still runs after routing. Signoff requires zero
+routing violations, antenna violations and LVS errors.
+
+The clean 3.1.0 build inserted 17 diodes at the resume and two after
+pruning. Each repair finished with zero antenna violations. The final
+netlists, DEF, LEF and timing results matched the verified route byte
+for byte. The GDS SHA-256 was
+`e9a648432cc23b168df4cbd16e503f0feb2fb4871d875813130996595fa3909c`.
+Only timestamps differed in GDS, SDF and SPEF. KLayout confirmed zero
+polygon differences on all 28 layers and identical label and placement
+transforms. Netgen matched the circuits uniquely and Tiny Tapeout precheck
+passed all 10 checks, including SG13CMOS5L DRC.
+
+An earlier clean build from RTL with LibreLane 3.1.0rc1 reproduced
 the initial routing database, final DEF, LEF, gate netlists, setup CSV
 and complete `make check-layout` output byte for byte. The nominal SPEF
 and all three corner SDFs differed only in their date fields. The rebuilt
