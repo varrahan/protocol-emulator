@@ -155,6 +155,37 @@ subtracted from the output delay or added to the clock period.
 
 ## Reproduce
 
+Run `make test-route-plan` after `make setup-asic` to inspect the actual
+LibreLane steps without running the router. `make harden` runs this check
+automatically. The [routing plugin](../librelane_plugin_hold.py) and
+[configuration](../src/config.json) reproduce the sequence used for the
+repair. A single 64-iteration pass from global routing produced a different
+route and exhausted the six-hour hosted build limit during clock repair.
+
+| Detailed routing pass | Optimization limit | Antenna repair limit |
+|---|---:|---:|
+| First pass, save the pre-antenna database | 12 | 0 |
+| Resume from that database | 4 | 3 |
+| Reroute after hold pruning | 5 | 3 |
+| Reroute after clock trimming | 10 | 3 |
+| Reroute the active core | 64 | 3 |
+| Reroute the hold and output driver repairs | 64 | 3 |
+
+The first pass hands only its OpenDB database to the stock detailed
+router. Intermediate routes may have violations. The final checks
+still require zero routing violations, antenna violations and LVS errors.
+
+An independent clean build from RTL with LibreLane 3.1.0rc1 reproduced
+the initial routing database, final DEF, LEF, gate netlists, setup CSV
+and complete `make check-layout` output byte for byte. The nominal SPEF
+and all three corner SDFs differed only in their date fields. The rebuilt
+GDS SHA-256 was
+`2a991d57025394f1a3d814a22480a5e767ad19b01cea36d824495e2b0a562530`.
+Only the library and structure timestamps changed. KLayout found zero
+polygon differences on all 28 layers, with matching labels and instance
+transforms. Netgen matched the circuits uniquely. Tiny Tapeout precheck
+passed all 10 checks on the clean build, including SG13CMOS5L DRC.
+
 Run `make setup-report RUN=runs/wokwi` after hardening, substituting the
 route directory if needed. It writes three OpenSTA reports and `setup.csv`
 under the route's `setup-checks/` directory. The [replay](../scripts/setup_paths.py)

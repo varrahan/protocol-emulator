@@ -422,6 +422,7 @@ When updating the flow, compare the versions with the
 | `make test-formal` | SAT checks of queue order, deadline handling, wake masks, routing and packet validation with six negative controls |
 | `make test-sleep` | Full RTL regression against an always-clocked reference for the shared gate |
 | `make test-archive ARCHIVE=path/to/evidence.zip` | Compare RTL hashes and exercise the saved functional gate netlist |
+| `make test-route-plan` | Check the [six detailed routing passes](docs/revision6-setup.md#reproduce) with the installed LibreLane tools |
 | `make harden` | LibreLane reports in `runs/wokwi/` and local artifacts in `tt_submission/` |
 | `make check-layout RUN=runs/wokwi` | Check physical reports, replay setup by clock edge and verify hold, clock enables and FIFO margins |
 | `make setup-report` | [Extracted setup by clock edge](docs/revision6-setup.md), including both launches at shared Ethernet outputs |

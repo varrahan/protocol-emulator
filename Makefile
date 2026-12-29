@@ -113,7 +113,11 @@ test-bridge: rtl-programs
 	BRIDGE_SWEEP=1 $(MAKE) -C test -B PROGRAMS_READY=1 SIM_BUILD=sim_build/bridge COCOTB_TEST_MODULES=route_checks COCOTB_RESULTS_FILE=output/bridge.xml
 	python -m cocotb_tools.check_results test/output/bridge.xml
 
-harden: config
+.PHONY: test-route-plan
+test-route-plan: config
+	$(EDA) bash -c 'export PYTHONPATH="$$PWD"; python test/route_plan.py'
+
+harden: test-route-plan
 	python scripts/sram_lef.py --check
 	$(EDA) $(TT) --harden --no-docker
 	$(MAKE) check-layout

@@ -2,6 +2,7 @@
 """Post-route hold ECO. The stock extraction and signoff still run afterwards."""
 from pathlib import Path
 
+from librelane.common import Path as DesignPath
 from librelane.state import DesignFormat
 from librelane.steps import Step
 from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
@@ -17,6 +18,26 @@ from scripts.hold_recovery import write_locks, write_recovery
 from scripts.margin_hold import RESERVE, screen
 from scripts.select_holds import select
 from scripts.tie_groups import freed_sites, write_groups
+
+
+@Step.factory.register()
+class SeedRoute(DetailedRouting):
+    """Resume the initial route at the pre-antenna database used for Revision 6."""
+    id = "Project.SeedRoute"
+    name = "Seed Detailed Routing"
+
+    def __init__(self, *args, **kwargs):
+        # The following stock DetailedRouting step performs antenna repair.
+        kwargs.update(DRT_OPT_ITERS=12, DRT_ANTENNA_REPAIR_ITERS=0)
+        super().__init__(*args, **kwargs)
+
+    def run(self, state_in, **kwargs):
+        _, metrics = super().run(state_in, **kwargs)
+        # Keep the incoming netlist and constraints until routing resumes.
+        odb = Path(self.step_dir) / "drt-run-0" / (self.config["DESIGN_NAME"] + ".odb")
+        if not odb.is_file() or not odb.stat().st_size:
+            raise ValueError("Missing first-pass detailed routing database")
+        return {DesignFormat.ODB: DesignPath(str(odb))}, metrics
 
 
 @Step.factory.register()
@@ -54,6 +75,11 @@ class RoutePruned(DetailedRouting):
     id = "Project.RoutePruned"
     name = "Route Pruned Data Nets"
     inputs = DetailedRouting.inputs + [DesignFormat.DEF]
+
+    def __init__(self, *args, **kwargs):
+        # The four-iteration resume budget must not limit either final repair.
+        kwargs["DRT_OPT_ITERS"] = {"Project.RoutePruned": 5, "Project.RouteClocks": 10}.get(self.id, 64)
+        super().__init__(*args, **kwargs)
 
     def run(self, state_in, **kwargs):
         views, metrics = super().run(state_in, **kwargs)
