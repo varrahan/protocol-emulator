@@ -4,6 +4,79 @@ import pytest
 
 from scripts.clock_trim import plan, read_tree, verify, write_actions
 from scripts.clock_groups import regroup, verify_regroup
+from scripts.active_clock import compact, delay, verify_compact, verify_connectivity, write_compact
+
+
+def wait_tree():
+    tree = {"core_gate": ("lgcp_1", "PIN", None)}
+
+    def branch(*stages, parent="core_gate"):
+        for name, drive in stages:
+            tree[name] = (f"buf_{drive}", parent, None)
+            parent = name
+        return parent
+
+    source = branch(("clkbuf_source", 4))
+    w = branch(*[(delay(i), 2) for i in range(99, 120)])
+    tree["ff"] = ("dfrbpq_1", w, "waiting")
+    for name, drive in (("clkbuf_1_0_0_core_clk", 4), ("clkbuf_regs_2_clk", 2),
+                        ("clkbuf_regs_3_clk", 2), ("clkbuf_leaf_4_core_clk", 8)):
+        branch((name, drive), parent=source)
+    branch((delay(90), 2), (delay(98), 2), ("clkbuf_1_1_0_core_clk", 2), parent=source)
+    branch(("clkbuf_1_1_1_core_clk", 8), ("clkbuf_leaf_3_core_clk", 4), parent=source)
+    branch(("clkbuf_1_0_1_core_clk", 4), (delay(86), 8), (delay(89), 8), (delay(77), 1))
+    for i in (145, 144, 143, 142, 37, 30, 29, 5, 4, 11, 14, 26, 25, 24,
+              22, 18, 44, 43, 51, 50, 49, 61, 59, 56, 54):
+        branch((delay(i), 2), (f"clkbuf_end{i}", 2), parent=source)
+    return tree
+
+
+def wait_netlist(tree):
+    lines = []
+    for name, (kind, parent, q) in tree.items():
+        net = "clk" if parent == "PIN" else parent + "_out"
+        if q:
+            pins = f".CLK({net}), .Q({q}), .D(data)"
+        elif kind == "lgcp_1":
+            pins = f".CLK({net}), .GCLK({name}_out), .GATE(enable)"
+        else:
+            pins = f".A({net}), .X({name}_out)"
+        lines.append(f"  sg13cmos5l_{kind} {name} ({pins});")
+    return "\n".join(lines)
+
+
+def test_wait_clock_compaction(tmp_path):
+    tree = wait_tree()
+    changes, cuts, sizes, result = compact(tree)
+    assert result["ff"] == ("dfrbpq_1", "clkbuf_1_1_0_core_clk", "waiting")
+    assert len(cuts) == 49 and len(sizes) == 6
+    assert result[delay(89)] == ("buf_4", "clkbuf_1_0_1_core_clk", None)
+    verify_compact(tree, result)
+    with pytest.raises(ValueError, match="Unplanned"):
+        verify_compact(tree, {**result, "ff": tree["ff"]})
+    before, after = map(wait_netlist, (tree, result))
+    verify_connectivity(before, after)
+    with pytest.raises(ValueError, match="Unexpected cell or signal"):
+        verify_connectivity(before, after.replace(".D(data)", ".D(other)"))
+    netlist = tmp_path / "before.v"
+    netlist.write_text(before)
+    write_compact(netlist, tmp_path)
+    commands = (tmp_path / "edits.txt").read_text().splitlines()
+    assert len(commands) == len(changes) + len(cuts) + len(sizes)
+    assert commands.index("remove delaybuf_119_clk") < commands.index("remove delaybuf_99_clk")
+
+
+@pytest.mark.parametrize("name,change,reason", [
+    ("extra", ("buf_1", delay(99), None), "not private"),
+    ("extra", ("buf_1", delay(14), None), "Unexpected clock buffer"),
+    ("clkbuf_1_1_0_core_clk", ("buf_2", "PIN", None), "Clock domain changed|Unexpected clock buffer"),
+    ("clkbuf_1_1_1_core_clk", ("buf_4", "core_gate", None), "Unexpected clock driver"),
+    ("clkbuf_source", ("buf_4", "PIN", None), "Clock domain changed"),
+    ("clkbuf_source", ("buf_4", "clkbuf_source", None), "Clock loop"),
+])
+def test_reject_unsafe_compaction(name, change, reason):
+    with pytest.raises(ValueError, match=reason):
+        compact({**wait_tree(), name: change})
 
 
 def compact_tree():
@@ -91,6 +164,42 @@ def example():
     for i in range(6):
         tree[f"control{i}"] = ("dfrbpq_1", "clkbuf_packet", f"control[{i}]")
     return tree
+
+
+def test_wait_register_balancing():
+    tree = example()
+    tree["interface_gate"] = ("lgcp_1", "core_gate", None)
+    tree["grant"] = ("dfrbpq_1", "clkbuf_regs_1", "waiting")
+    tree["clkbuf_spine"] = ("buf_2", "core_gate", None)
+    parent = "clkbuf_spine"
+    for j in range(4):
+        name = f"delaybuf_packet_{j}"
+        tree[name] = ("buf_2", parent, None)
+        parent = name
+    tree["clkbuf_packet_tap"] = ("buf_2", parent, None)
+    tree["lane0.packet_gate"] = ("lgcp_1", "clkbuf_packet_tap", None)
+    for index, count in enumerate((22, 26)):
+        for i in range(12, count):
+            tree[f"delaybuf_{index}_{i}"] = ("buf_2", f"delaybuf_{index}_{i-1}", None)
+        tree[f"clkbuf_regs_{index}"] = ("buf_2", f"delaybuf_{index}_{count-1}", None)
+    for i, count in enumerate((9, 9, 13, 13)):
+        parent = f"clkbuf_branch{i}"
+        tree[parent] = ("buf_2", "delaybuf_packet_3" if i in (1, 2) else "core_gate", None)
+        for j in range(count):
+            name = f"delaybuf_branch{i}_{j}"
+            tree[name] = ("buf_2", parent, None)
+            parent = name
+        tree[f"gate{i}"] = ("lgcp_1", parent, None)
+    tree["interface_gate"] = ("lgcp_1", "delaybuf_branch3_12", None)
+    cuts, small = plan(tree)
+    assert len(cuts) == 52 and not set(cuts).intersection(small)
+    assert {"delaybuf_packet_1", "delaybuf_packet_2"} <= set(cuts)
+    assert {name for name in cuts if name.startswith("delaybuf_branch")} == {
+        f"delaybuf_branch{i}_{j}" for i, indices in enumerate(
+            (range(1, 8), range(3, 8), range(3, 8), range(1, 12))) for j in indices}
+    tree["stray"] = ("lgcp_1", "delaybuf_branch0_3", None)
+    with pytest.raises(ValueError, match="balancing branches"):
+        plan(tree)
 
 
 def test_selection_and_bypass():
@@ -187,11 +296,14 @@ def test_gated_interface_tree():
     flops.update({f"lane{n}.capture.prev[{i}]": "interface_gate"
                   for n in range(2) for i in range(4)})
     flops.update({q: "interface_gate" for q in ("selected", *(f"net{i}" for i in range(8)))})
+    flops["waiting"] = "core_gate"
+    flops.update({f"wake{lane}[{i}]": "interface_gate" for lane in range(2) for i in range(4)})
     check_interface_clocks(flops, parents)
     with pytest.raises(ValueError, match="parent"):
         check_interface_clocks(flops, dict(parents, interface_gate=""))
     for q, gate in (("pin_sync[0]", "interface_gate"), ("selected", "core_gate"),
-                    ("lane1.capture.prev[2]", "lane1.exec_gate")):
+                    ("lane1.capture.prev[2]", "lane1.exec_gate"),
+                    ("waiting", "interface_gate"), ("wake1[2]", "lane1.exec_gate")):
         with pytest.raises(ValueError):
             check_interface_clocks({**flops, q: gate}, parents)
 

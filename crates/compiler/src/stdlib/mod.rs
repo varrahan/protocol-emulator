@@ -97,6 +97,7 @@ macro_rules! emit {
 }
 
 mod packets;
+mod peripherals;
 mod serial;
 mod usb;
 pub(crate) use serial::{bit_clocks, level, pulse_train, uart_data};
@@ -130,6 +131,10 @@ pub(crate) fn build(
         "uart.tx" | "uart.rx" => serial::uart(hz, profile == "uart.tx", o),
         "spi.controller" | "spi.query" => serial::controller(profile == "spi.query", o),
         "i2c.write" => serial::i2c(o),
+        "i2c.read" => peripherals::read(o),
+        "i2c.target" => peripherals::target(o),
+        "can.tx" => peripherals::can(hz, o),
+        "jtag.idcode" => peripherals::idcode(hz, o),
         "custom.pulse_tx" | "custom.pulse_meter" => {
             Ok(serial::pulse(profile == "custom.pulse_tx", o))
         }

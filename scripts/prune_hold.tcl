@@ -39,10 +39,34 @@ set f [open [file join $::env(STEP_DIR) selected.txt] r]
 set names [read $f]
 close $f
 global_route -start_incremental
+# The first pass can leave spacing conflicts at the closely packed CTS
+# taps near the wait register. Reroute just the affected internal taps
+# using the foundry default spacing. Keep the fixed input and every
+# unmarked clock on their original routing rules. Re-extract after CTS.
+if {[$block findNet waiting] ne "NULL"} {
+    set markers [glob -nocomplain -directory [file dirname $::env(STEP_DIR)] *-openroad-detailedrouting/*.drc]
+    if {[llength $markers] == 1} {
+        set f [open [lindex $markers 0] r]
+        set issues [regexp -all -inline {net:[^[:space:]]+} [read $f]]
+        close $f
+        foreach name {clknet_0_clk clknet_1_0__leaf_clk clknet_leaf_3_core_clk
+                      delaynet_116_clk delaynet_117_clk delaynet_118_clk} {
+            if {"net:$name" ni $issues} {continue}
+            set net [$block findNet $name]
+            if {[$net getSigType] ne "CLOCK" || [llength [$net getBTerms]] ||
+                [$net getWireType] eq "FIXED" || [$net getNonDefaultRule] eq "NULL"} {
+                error "Unexpected internal clock at $name"
+            }
+            if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+            $net setNonDefaultRule NULL
+            puts "Rerouting congested internal branch $name with default spacing"
+        }
+    }
+}
 foreach name $names {prune_hold $block $name}
 puts "Removed [llength $names] data hold cells"
 
-# Change only x1 signal repeaters selected on the first extracted route.
+# Change only selected x1 data cells on the first extracted route.
 # Free both incident routes since the pin coordinates can change.
 proc size_setup_paths {block} {
     set f [open [file join $::env(STEP_DIR) setup.txt] r]
@@ -51,14 +75,16 @@ proc size_setup_paths {block} {
     set resized {}
     foreach {name kind strength} $plan {
         set inst [$block findInst $name]
-        if {$kind ni {buf inv} || $strength ni {2 4} || $inst eq "NULL" ||
+        if {$kind ni {buf inv nor2 nor2b nor3 nor4 nand2 nand2b and2 and3 and4 or2 or3 or4 mux2 a21o a21oi} ||
+            $strength ni {2 4} || $inst eq "NULL" ||
             [[$inst getMaster] getName] ne "sg13cmos5l_${kind}_1"} {
             error "Unexpected setup driver $name"
         }
-        foreach pin [list A [expr {$kind eq "buf" ? "X" : "Y"}]] {
-            set net [[$inst findITerm $pin] getNet]
+        foreach pin [$inst getITerms] {
+            if {[[$pin getMTerm] getSigType] in {POWER GROUND}} {continue}
+            set net [$pin getNet]
             if {[$net getSigType] ne "SIGNAL" || [llength [$net getBTerms]] ||
-                [$net getWireType] eq "FIXED"} {error "Protected net at $name/$pin"}
+                [$net getWireType] eq "FIXED"} {error "Protected net at $name/[[$pin getMTerm] getName]"}
             if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
         }
         set target "sg13cmos5l_${kind}_$strength"
@@ -179,7 +205,20 @@ proc split_signals {block} {
     foreach {name port fraction} {lane0.sram_hi A_REN 0.35 lane1.exec_gate GATE 0.10} {
         set pin [[$block findInst $name] findITerm $port]
         set net [$pin getNet]
-        if {[llength [$net getITerms]] != 2} {error "Shared enable at $name/$port"}
+        # In the R6 placement the shared read enable also feeds a NAND
+        # input. Split only the selected load, keeping its peer upstream.
+        set terms [$net getITerms]
+        if {[llength $terms] != 2} {
+            if {$port ne "A_REN" || [llength $terms] != 3} {error "Unexpected fanout at $name/$port"}
+            foreach peer $terms {
+                if {[$peer getId] == [$pin getId] || [[$peer getMTerm] getIoType] eq "OUTPUT"} {continue}
+                set master [[[$peer getInst] getMaster] getName]
+                if {[[$peer getMTerm] getIoType] ne "INPUT" ||
+                    (![string match sg13cmos5l_buf_* $master] && $master ne "sg13cmos5l_nand3_1")} {
+                    error "Unexpected shared read enable at $name/$port"
+                }
+            }
+        }
         split_branch $net [list $pin] $fraction
         incr count
     }
@@ -241,6 +280,15 @@ proc protect_inputs {block} {
     }
     set count 0
     set pads [open [file join $dir padding.csv] w]
+    # A Revision 5 checkpoint can predate the route-specific preview.
+    set fifo_file [file join $dir fifo.txt]
+    if {[file exists $fifo_file] || [$block findNet waiting] ne "NULL"} {
+        set f [open $fifo_file r]
+        while {[gets $f line] >= 0} {
+            set fifo([lindex $line 0]) [lrange $line 1 end]
+        }
+        close $f
+    }
     puts $pads "pin,master,min_hold_ns,trim_hold_ns,trim_setup_ns"
     foreach pin [lsort [array names checks]] {
         lassign [split $pin /] name term
@@ -253,7 +301,10 @@ proc protect_inputs {block} {
         # Keep the long delay for near-zero margins in either clock model.
         # For the extra hold reserve, use the smaller cell only when the
         # final clock preview still needs it. Budget its slow-corner cost.
-        if {$min_hold($pin) < 0.090} {
+        if {[info exists fifo($pin)]} {
+            set delay [lindex $fifo($pin) 0]
+            set required 2.65
+        } elseif {$min_hold($pin) < 0.090} {
             set delay sg13cmos5l_dlygate4sd3_1
             set required 2.65
         } elseif {$trim_hold($pin) < ($memory ? 0.210 : 0.170)} {
@@ -263,6 +314,14 @@ proc protect_inputs {block} {
             continue
         }
         if {$trim_setup($pin) < $required} {error "Insufficient projected setup for $delay at $pin"}
+        # A capture can be setup-limited until the read drivers have
+        # actually been sized. Leave short, non-FIFO data repairs on
+        # those pins to the extracted three-corner MarginHold pass.
+        if {!$memory && ![info exists fifo($pin)] && $min_setup($pin) < 1.0 &&
+            $trim_hold($pin) >= 0.090 && [$block findNet waiting] ne "NULL"} {
+            puts "Defer $pin until setup recovery is routed and extracted"
+            continue
+        }
         set input [$reg findITerm $term]
         set net [$input getNet]
         if {$min_setup($pin) < 1.0 || [llength [$net getITerms]] < 2 ||
@@ -281,17 +340,23 @@ proc protect_inputs {block} {
             lassign [$reg getLocation] x y
         }
         puts "Padding $pin with $delay, projected hold $trim_hold($pin) ns, setup $trim_setup($pin) ns"
-        puts $pads "$pin,$delay,$min_hold($pin),$trim_hold($pin),$trim_setup($pin)"
         # Split only this load, even on a shared data net. The shortest
         # synchronizer crossings need extra stages after clock trimming.
         set stages 1
         foreach threshold {-0.075 -0.260 -0.460} {
             if {$trim_hold($pin) < $threshold} {incr stages}
         }
+        set chain [lrepeat $stages $delay]
+        if {[info exists fifo($pin)]} {
+            set chain $fifo($pin)
+            set stages [llength $chain]
+            set delay $chain
+        }
+        puts $pads "$pin,$delay,$min_hold($pin),$trim_hold($pin),$trim_setup($pin)"
         if {$stages > 1 && $trim_setup($pin) < 2.65 + ($stages-1)*0.75} {
             error "Insufficient setup for $stages delays at $pin"
         }
-        for {set i 0} {$i < $stages} {incr i} {
+        foreach delay $chain {
             insert_buffer -buffer_cell $delay -load_pins [get_pins $pin] \
                 -buffer_name hold_guard_ -net_name guarded_data_ \
                 -location [list [ord::dbu_to_microns $x] [ord::dbu_to_microns $y]]

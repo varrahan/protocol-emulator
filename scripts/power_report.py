@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 GROUPS = ("Sequential", "Combinational", "Clock", "Macro", "Pad", "Total")
+CASES = Path(__file__).resolve().parents[1] / "test/power_cases.txt"
 
 
 def read_report(path):
@@ -35,10 +36,8 @@ def summarize(directory, corners):
         writer.writerow(["workload", "corner", "annotated_pins"] +
                         [k.lower()+"_mW" for k in GROUPS[:-1]] +
                         ["internal_mW", "switching_mW", "leakage_mW", "total_mW"])
-        for workload in ("stopped", "waiting", "uart", "spi", "pulses",
-                         "delay", "guard", "single", "pin", "capture",
-                         "combined", "ps2", "spi0", "usb_data", "ether_frame",
-                         "usb_rx", "ether_rx"):
+        for line in CASES.read_text().splitlines():
+            workload, _, _, _ = line.split()
             for corner in corners:
                 pins, values = read_report(directory / f"{workload}-{corner}.rpt")
                 writer.writerow([workload, corner, pins] + [f"{v:.8f}" for v in values])

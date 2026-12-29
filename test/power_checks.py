@@ -150,7 +150,22 @@ async def interface_clock_activity(dut):
         assert int(top.pin_prev.value) == 0x5a and pulses == before + 1
         await b.cycles(64)
         assert pulses == before + 1
-        # Include consecutive changes, a single-cycle pulse and both lanes.
+        # The unconfigured TX wait ignores changes on both lanes. A debug
+        # request wakes history and still returns the live input sample.
+        dut.uio_in.value = 0xa5
+        await b.cycles(8)
+        assert int(top.pin_prev.value) == 0x5a and pulses == before + 1
+        assert await b.command(7, 3) == 5
+        assert int(top.pin_prev.value) == 0xa5
+        await b.command(1, 2)
+        for lane in range(2):
+            await b.load(lane, library_example("spi_mode0"))
+            await b.command(0, 7)
+            await b.command(0, 11)
+        dut.uio_in.value = 0x5a
+        await b.command(1, 3)
+        await b.cycles(8)
+        # Explicitly wake on every pin, including a single-cycle pulse.
         history = [0x5a] * 3
         for value in (0x5b, 0x5a, 0xa5, 0x25, 0x25, 0x25, 0x25):
             prior = pulses
@@ -161,7 +176,7 @@ async def interface_clock_activity(dut):
             assert int(top.pin_sync.value) == history[-2]
             assert int(top.pin_prev.value) == history[-3]
         before = pulses
-        assert await b.command(7, 15) == 5
+        assert await b.command(7, 15) == 6
         await b.command(1, 2)
         await b.cycles(16)
         assert pulses == before + 2
@@ -194,18 +209,18 @@ async def shared_clock_activity(dut):
         dut.ui_in.value = 0
         await b.cycles(3)
     assert pulses == 0
-    assert await b.command(7, 15) == 5
+    assert await b.command(7, 15) == 6
     assert pulses == 1
     await b.command(1, 1, reject=True)
     await b.cycles(16)
     assert pulses == 2
 
-    # One active lane must keep the shared tree running even in a TX wait.
+    # One setup action, then one stable miss before parking the tree.
     await b.load(1, library_example("spi_mode0"))
     await b.command(1, 1)
     before = pulses
     await b.cycles(64)
-    assert pulses == before + 64
+    assert pulses == before + 2
     await b.command(1, 2)
     before = pulses
     await b.cycles(64)
@@ -214,6 +229,51 @@ async def shared_clock_activity(dut):
     await b.cycles(2)
     assert pulses == before + 2
     task.cancel()
+
+
+@cocotb.test()
+async def masked_clock_activity(dut):
+    """Ignore unrelated transitions and honor every programmed wake bit."""
+    b = Board(dut)
+    await b.reset()
+    top = dut.user_project
+    pulses = 0
+
+    async def count():
+        nonlocal pulses
+        while True:
+            await RisingEdge(top.core_clk)
+            pulses += 1
+
+    task = cocotb.start_soon(count())
+    try:
+        for lane in (0, 1):
+            await b.load(lane, ["nop when=tx hit=0"])
+            for mask in range(16):
+                await b.command(0, 4 | (mask & 3))
+                await b.command(0, 8 | (mask >> 2))
+                await b.command(1, 1)
+                await b.cycles(8)
+                for pin in range(8):
+                    before = pulses
+                    dut.uio_in.value = 1 << pin
+                    await b.cycles(6)
+                    dut.uio_in.value = 0
+                    await b.cycles(6)
+                    expected = 4 if (mask << (4 * lane)) & (1 << pin) else 0
+                    assert pulses - before == expected, (lane, mask, pin)
+                await b.command(1, 2)
+        await b.load(0, library_example("uart_rx"))
+        dut.uio_in.value = 1
+        await b.command(1, 1)
+        await b.cycles(8)
+        before = pulses
+        for i in range(512):
+            dut.uio_in.value = 1 | ((i & 1) << 7)
+            await b.cycles()
+        assert pulses == before
+    finally:
+        task.cancel()
 
 
 @cocotb.test()

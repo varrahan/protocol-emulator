@@ -15,3 +15,6 @@ usb_data usb_data 0 4352
 ether_frame ether_frame 0 4272
 usb_rx usb_rx 0 4352
 ether_rx ether_rx 0 4272
+rx_quiet uart_rx 0 60000
+rx_noise uart_rx 0 60000
+rx_extra uart_rx 0 60000

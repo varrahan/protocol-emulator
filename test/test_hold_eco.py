@@ -17,7 +17,7 @@ from scripts.tie_groups import check_groups, check_spacers, clusters, freed_site
 
 
 def test_extracted_margin_coverage():
-    netlist = {"first": ("dfrbpq_1", {}), "second": ("dfrbpq_1", {}),
+    netlist = {"first": ("dfrbpq_1", {}), "second": ("dfrbpq_2", {}),
                "logic": ("nand4_1", {}), "enable": ("lgcp_1", {})}
     report = ("DATA logic/D 0.120\nDATA first/D 0.200\nDATA second/D 0.199999\n"
               "Startpoint: first\nEndpoint: enable (rising clock gating-check end-point)\n"
@@ -35,6 +35,11 @@ def test_margin_before_existing_guards():
              "hold_guard_1": ("dlygate4sd1_1", {"A": "b", "X": "c"}),
              "ff": ("dfrbpq_1", {"D": "c"})}
     assert margin_hold.private_targets(cells, [("ff", "D")]) == [("hold_guard_0", "A")]
+    cells["neighbor"] = ("dfrbpq_1", {"D": "a"})
+    assert margin_hold.private_targets(cells, [("ff", "D"), ("neighbor", "D")]) == [
+        ("hold_guard_0", "A"), ("neighbor", "D")]
+    cells["tap"] = ("a22oi_1", {"B1": "a"})
+    assert margin_hold.private_targets(cells, [("ff", "D")]) == [("hold_guard_0", "A")]
     cells["tap"] = ("buf_1", {"A": "a"})
     with pytest.raises(ValueError, match="private branch"):
         margin_hold.private_targets(cells, [("ff", "D")])
@@ -44,17 +49,57 @@ def test_margin_netlist_audit():
     source = (" sg13cmos5l_buf_1 src (.A(in), .X(a));\n"
               " sg13cmos5l_dfrbpq_1 ff (.D(a), .Q(q));\n"
               " sg13cmos5l_lgcp_1 gate (.GATE(q), .CLK(clk), .GCLK(gclk));\n")
-    report = ("DATA ff/D 0.180\nStartpoint: ff\n"
-              "Endpoint: gate (rising clock gating-check end-point)\n"
-              "Path Type: min\n  0.192 slack (MET)\n")
+    def report(view, stages=1):
+        # Exercise one and two stages independently of the chosen reserves.
+        data, enable, delay = margin_hold.RESERVE[view]
+        return (f"DATA ff/D {data - (stages - .5) * delay:.6f}\nStartpoint: ff\n"
+                "Endpoint: gate (rising clock gating-check end-point)\n"
+                f"Path Type: min\n  {enable - .5 * delay:.6f} slack (MET)\n")
     result = (source.replace(".D(a)", ".D(b)").replace(".GATE(q)", ".GATE(e)") +
               " sg13cmos5l_buf_1 marginbuf_eco_1 (.A(a), .X(b));\n"
               " sg13cmos5l_buf_1 marginbuf_eco_2 (.A(q), .X(e));\n")
-    margin_hold.verify_margin(source, result, report)
+    views = {v: report(v) for v in margin_hold.RESERVE}
+    mode = "".join(f" sg13cmos5l_buf_1 {name} (.A({net}), .X(net{name[6:]}));\n"
+                   for name, (net, _) in margin_hold.PAD_DRIVERS.items())
+    source += mode
+    result += mode.replace("buf_1", "buf_2")
+    margin_hold.verify_margin(source, result, views)
+    with pytest.raises(ValueError):
+        margin_hold.verify_margin(source, result.replace("buf_2 fanout1195", "buf_1 fanout1195"), views)
+    with pytest.raises(ValueError, match="Unexpected output driver"):
+        margin_hold.verify_margin(source.replace("net1193", "net1191"), result, views)
     for damaged in (result.replace(".A(q)", ".A(a)"), result.replace(".D(b)", ".D(a)"),
                     result.replace(".CLK(clk)", ".CLK(b)")):
         with pytest.raises(ValueError):
-            margin_hold.verify_margin(source, damaged, report)
+            margin_hold.verify_margin(source, damaged, views)
+    with pytest.raises(ValueError, match="Missing extracted"):
+        margin_hold.verify_margin(source, result, {"fast": report("fast")})
+
+    # Require two private stages on the input, even though just one was
+    # indicated at fast. Cross-check their connectivity and exact count.
+    views["slow"] = report("slow", 2)
+    chain = (result.replace(".D(b)", ".D(c)") +
+             " sg13cmos5l_buf_1 marginbuf_eco_3 (.A(b), .X(c));\n")
+    margin_hold.verify_margin(source, chain, views)
+    for damaged in (result, chain.replace(".A(a)", ".A(q)"), chain.replace(".A(b)", ".A(c)")):
+        with pytest.raises(ValueError):
+            margin_hold.verify_margin(source, damaged, views)
+
+
+def test_upgraded_output_avoids_symbol_clock():
+    layout = "".join(
+        f"    - {name} sg13cmos5l_buf_2 + PLACED ( {4800 * i} 0 ) N ;\n"
+        for i, name in enumerate(sorted(margin_hold.PAD_DRIVERS.keys() - {"fanout1419"})))
+    layout += ("    - fanout1419 sg13cmos5l_buf_2 + PLACED ( 488160 593460 ) FN ;\n"
+               "NETS 1 ;\n    - symbol_clk + USE CLOCK\n"
+               "      + FIXED Metal2 ( 490080 577920 ) ( * 602700 ) ;\nEND NETS\n")
+    margin_hold.check_pad_tracks(layout)
+    with pytest.raises(ValueError, match="fanout1419/A conflicts with clock track at x=490080"):
+        margin_hold.check_pad_tracks(layout.replace("FN ;", "N ;"))
+    with pytest.raises(ValueError, match="fanout1419/X conflicts"):
+        margin_hold.check_pad_tracks(layout.replace("490080", "489600"))
+    with pytest.raises(ValueError, match="Missing placed"):
+        margin_hold.check_pad_tracks(layout.replace("fanout1419", "wrong"))
 
 
 def test_margin_sites_avoid_clock_tracks():
@@ -242,7 +287,7 @@ def test_tie_connectivity(tmp_path):
     layout = tmp_path / "placed.def"
     layout.write_text("""UNITS DISTANCE MICRONS 1000 ;
     - a sg13cmos5l_dfrbpq_1 + PLACED ( 0 0 ) N ;
-    - b sg13cmos5l_dfrbpq_1 + PLACED ( 9000 0 ) FS ;
+    - b sg13cmos5l_dfrbpq_2 + PLACED ( 9000 0 ) FS ;
     - t1 sg13cmos5l_tiehi + PLACED ( 1000 0 ) FS ;
     - t2 sg13cmos5l_tiehi + PLACED ( 10000 0 ) N ;
     - n1 ( a RESET_B ) ( t1 L_HI ) + USE SIGNAL
@@ -278,8 +323,8 @@ def test_tie_connectivity(tmp_path):
     kept = (" sg13cmos5l_tiehi t1 (.L_HI(n1));\n"
             " sg13cmos5l_dfrbpq_1 a (.RESET_B(n1), .D(data));\n")
     initial = kept + (" sg13cmos5l_tiehi t2 (.L_HI(n2));\n"
-                      " sg13cmos5l_dfrbpq_1 b (.RESET_B(n2));\n")
-    final = kept + " sg13cmos5l_dfrbpq_1 b (.RESET_B(n1));\n"
+                      " sg13cmos5l_dfrbpq_2 b (.RESET_B(n2));\n")
+    final = kept + " sg13cmos5l_dfrbpq_2 b (.RESET_B(n1));\n"
     check_groups(layout, initial, final)
     for bad in (initial, final.replace("b (.RESET_B(n1)", "b (.RESET_B(n2)"), kept):
         with pytest.raises(ValueError, match="Routed high ties"):
@@ -287,6 +332,45 @@ def test_tie_connectivity(tmp_path):
     layout.write_text(layout.read_text().replace("( t2 L_HI )", "( t2 L_LO )"))
     with pytest.raises(ValueError, match="private high tie"):
         write_groups(layout, path)
+
+
+def test_fifo_setup_budget_and_guard_coverage():
+    from scripts.hold_eco import fifo_padding
+    long = "sg13cmos5l_dlygate4sd3_1"
+    short = "sg13cmos5l_dlygate4sd1_1"
+    report = ""
+    for lane in range(2):
+        for kind in ("min", "max"):
+            report += f"FIFO_PREVIEW RX{lane}-TX{1-lane} {kind}\n"
+            for i in range(72):
+                slack = (0.34 if i == 0 else 0.8) if kind == "min" else 15.10
+                report += f"Endpoint: ff{lane}_{i} (clocked)\n {slack} slack (MET)\n"
+    plan = fifo_padding(report)
+    extracted = report.replace("0.34 slack", "0.583 slack")
+    assert margin_hold.fifo_reserve(extracted) == {("ff1_0", "D"): 1}
+    assert not margin_hold.fifo_reserve(extracted.replace("15.1 slack", "14.68 slack"))
+    with pytest.raises(ValueError, match="coverage"):
+        margin_hold.fifo_reserve(extracted.replace("ff1_0", "ff1_1", 1))
+    assert plan == {"ff0_0/D": [short, short], "ff1_0/D": [long, short]}
+    slow = "D_MARGIN ff0_0/D 0.77 2.64\nD_MARGIN ff1_0/D 0.81 3.39\n"
+    assert fifo_padding(report, slow) == {"ff1_0/D": [long]}
+    with pytest.raises(ValueError, match="Missing slow"):
+        fifo_padding(report, slow.replace("ff0_0", "other"))
+    assert "ff1_0/D" not in fifo_padding(report.replace("15.1 slack", "14.71 slack"))
+    with pytest.raises(ValueError, match="coverage"):
+        fifo_padding(report.replace("ff0_3", "ff0_4", 1))
+    nets = """
+    - d ( ff1_0 D ) ( hold_guard_2 X ) + USE SIGNAL
+    - a ( hold_guard_2 A ) ( hold_guard_1 X ) + USE SIGNAL
+"""
+    row = dict(pin="ff1_0/D", master=f"{long} {short}", min_hold_ns=".175",
+               trim_hold_ns=".183", trim_setup_ns="8.1")
+    guards = {"hold_guard_1": long, "hold_guard_2": short}
+    check_padding([row], nets, guards, {row["pin"]: [long, short]})
+    with pytest.raises(ValueError, match="Missing FIFO guard"):
+        check_padding([row], nets, guards, plan)
+    with pytest.raises(ValueError, match="Unexpected routed"):
+        check_padding([row], nets, dict(guards, hold_guard_1=short), {row["pin"]: [long, short]})
 
 
 def test_local_hold_padding():
@@ -330,6 +414,21 @@ def test_signal_branch_audit():
 """
     added = {"buf0", "buf1", "buf2"}
     check_branches(initial, routed, added)
+    guarded = routed.replace("( buf0 A )", "( hold_guard_0 A )") + (
+        "    - middle ( hold_guard_0 X ) ( buf0 A ) + USE SIGNAL ;\n")
+    isolated = check_branches(initial, guarded, added, {"hold_guard_0"})
+    assert isolated == {"lane0.sram_hi/A_REN": "buf0/A"}
+    long = "sg13cmos5l_dlygate4sd3_1"
+    row = dict(pin="lane0.sram_hi/A_REN", master=long, min_hold_ns=".01",
+               trim_hold_ns=".26", trim_setup_ns="9")
+    check_padding([row], guarded, {"hold_guard_0": long}, isolated=isolated)
+    with pytest.raises(ValueError, match="Shared timing guard"):
+        check_branches(initial, guarded.replace("( buf0 A )", "( buf0 A ) ( tap B )"),
+                       added, {"hold_guard_0"})
+    shared = initial.replace("( a X )", "( a X ) ( repeater A )")
+    check_branches(shared, routed.replace("( a X )", "( a X ) ( repeater A )"), added)
+    with pytest.raises(ValueError, match="Changed signal loads"):
+        check_branches(shared, routed, added)
     with pytest.raises(ValueError, match="Changed signal loads"):
         check_branches(initial, routed.replace("d A", "g A"), added)
     with pytest.raises(ValueError, match="Missing enable"):
@@ -513,6 +612,26 @@ END NETS
                           ("dst D )", "dst D ) ( dst2 D )"), ("src X", "PIN din")):
         path.write_text(text.replace(before, after))
         assert not local_holds(path)
+
+
+def test_critical_data_sizing():
+    from scripts.select_holds import critical_drivers
+
+    setup = {"wire9": ("buf", 2)}
+    paths = """
+    0.52 5.12 ^ fanout2/X (sg13cmos5l_buf_1)
+    0.24 6.20 v wire7/X (sg13cmos5l_buf_1)
+    0.37 6.57 ^ wire8/X (sg13cmos5l_buf_2)
+    0.40 7.00 ^ wire9/X (sg13cmos5l_buf_2)
+    0.61 7.61 v _40_/Y (sg13cmos5l_nor4_1)
+    0.26 7.87 v _41_/Y (sg13cmos5l_nor4_1)
+    0.52 8.39 ^ clkbuf_1/X (sg13cmos5l_buf_1)
+RAM_MARGIN ram/D 0.34 4.33
+    0.62 9.01 ^ wire11/X (sg13cmos5l_buf_1)
+"""
+    assert critical_drivers(paths, setup) == {"wire8": 2}
+    assert setup == {"fanout2": ("buf", 4), "wire7": ("buf", 2),
+                     "wire9": ("buf", 4), "_40_": ("nor4", 2)}
 
 
 def test_sni_setup_buffer_selection():

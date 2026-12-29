@@ -1,5 +1,9 @@
 # BT-PISA behavior trees
 
+For a complete autonomous register read, start with the [sensor example](../examples/sensor.pe)
+and its [recovery tests](peripherals.md). It uses a repeated START, validates the ID,
+retries once and routes exactly one result to a second channel.
+
 Use a tree when a channel should complete one transaction, choose a recovery
 path locally and return a result to the host. The [compiler](../crates/compiler/src/parser/tree.rs)
 maps the tree onto the existing [64-bit match-action rows](architecture.md#rule-format).
@@ -118,6 +122,7 @@ protocol Sample {
 | --- | --- |
 | `sequence { … }` | On success, continue with the next child. On failure, skip the remaining children |
 | `fallback { … }` | On failure, try the next child. On success, skip the remaining children |
+| `retry N NODE` | Try the child at most N times, including the first attempt. Stop at the first success. N is 1–255. |
 | `condition "byte:1:0";` | Test once. The row's hit and miss fields encode SUCCESS and FAILURE |
 | `wait "pins:---1";` | Stay on this row while the predicate is false (RUNNING). Continue on a match |
 | `action "pull when=tx";` | Wait for the predicate, then commit all actions once. A transfer holds its own row until complete |
@@ -137,6 +142,13 @@ result with `push`. A hardware fault such as an empty unguarded pull stops
 execution immediately and sets FAULT. Fallback only handles tree failures.
 
 ## Timing and limits
+
+Retries expand to a fallback of N copies with direct branches. The current
+leaf keeps its state while waiting. A retry starts the child at its first
+row and retains earlier side effects. Put a timeout inside a retry for a
+fresh deadline per attempt, or outside to share one deadline. Use one
+watchdog at a time. A hardware FAULT is terminal. Retrying an unbounded
+wait cannot make it fail. Check `--report` for the expanded program size.
 
 - WATCH starts counting on the clock after it is armed. For a timeout of
   N clocks, expiry preempts the Nth monitored clock, including a possible

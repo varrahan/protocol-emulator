@@ -8,8 +8,8 @@ import os
 import re
 import subprocess
 
-from scripts.check_clocks import at_corner
-from scripts.hold_eco import GUARD_NS, PREVIEW_NS
+from scripts.check_clocks import at_corner, fifo_paths, fifo_pin_list
+from scripts.hold_eco import GUARD_NS, PREVIEW_NS, fifo_padding
 from scripts.clock_trim import launch_taps, plan, read_tree
 
 CELL = "sg13cmos5l_dlygate4sd3_1"
@@ -63,7 +63,7 @@ def clears_guard(score, master):
 # Apply the same drive changes as Project.TrimClocks in a disposable
 # timing netlist. A zero-delay SDF arc approximates each stage bypass.
 # The actual post-route guard uses the final SPEF without these overrides.
-def preview_trim(netlist, out, setup=None):
+def preview_trim(netlist, out, setup=None, launch=None):
     text = netlist.read_text()
     tree = read_tree(text)
     bypass, small = plan(tree)
@@ -79,12 +79,21 @@ def preview_trim(netlist, out, setup=None):
     preview = re.sub(r"\bsg13cmos5l_buf_2\s+(\S+)\s+\(", resize, text)
     if remaining:
         raise ValueError(f"Missing trim drivers {sorted(remaining)}")
-    for name, (kind, strength) in (setup or {}).items():
-        preview, count = re.subn(
-            rf"\bsg13cmos5l_{kind}_1(?=\s+{re.escape(name)}\s+\()",
-            f"sg13cmos5l_{kind}_{strength}", preview)
-        if count != 1:
-            raise ValueError(f"Expected one setup driver {name}")
+    replacements = {n: (kind, 1, size) for n, (kind, size) in (setup or {}).items()}
+    replacements.update({n: ("buf", size, size * 2) for n, size in (launch or {}).items()})
+
+    def size_driver(match):
+        change = replacements.pop(match[2], None)
+        if change is None:
+            return match[0]
+        kind, old, new = change
+        if match[1] != f"{kind}_{old}":
+            raise ValueError(f"Unexpected setup driver {match[2]}")
+        return match[0].replace(match[1], f"{kind}_{new}", 1)
+
+    preview = re.sub(r"\bsg13cmos5l_(\w+)\s+(\S+)\s+\(", size_driver, preview)
+    if replacements:
+        raise ValueError(f"Missing setup drivers {sorted(replacements)}")
     # Include the same falling-edge clock connections in the hold screen.
     for inv, source in launch_taps(tree).items():
         driver, port = ("lgcp_1", "GCLK") if source.endswith(".packet_gate") else ("buf_2", "X")
@@ -216,6 +225,28 @@ def launch_buffers(reports, layout):
     return selected
 
 
+def critical_drivers(report, setup):
+    """Reserve setup on SNI and SRAM data paths using equivalent larger cells."""
+    stages = {}
+    # Only the selected data arcs, never clock tree devices.
+    for delay, name, kind, strength in re.findall(
+        r"^\s*([0-9.]+)\s+[0-9.]+ [v^] ((?:fanout|wire)\d+|_\d+_)/[XY] "
+        r"\(sg13cmos5l_(buf|nor2b?|nor3|nor4|nand2b?|and[234]|or[234]|mux2|a21oi?)_([12])\)",
+        report.split("RAM_MARGIN ", 1)[0], re.M
+    ):
+        delay = float(delay)
+        if kind == "buf" and delay > .220:
+            if strength == "2" and name not in setup:
+                stages[name] = 2
+            elif delay > .300 or strength == "2":
+                setup[name] = ("buf", 4)
+            else:
+                setup.setdefault(name, ("buf", 2))
+        elif kind != "buf" and strength == "1" and delay > .260:
+            setup[name] = (kind, 2)
+    return stages
+
+
 def select(out, corners, libs, memory, nl, spef, layout):
     """Reject cumulative over-pruning, including multiple cells on one path."""
     loads = local_loads(layout)
@@ -227,12 +258,14 @@ def select(out, corners, libs, memory, nl, spef, layout):
     preview = out / "trim-preview.v"
     slow, = [corner for corner in corners if "_slow_" in corner]
     typical, = [corner for corner in corners if "_typ_" in corner]
-    launch = [f"{name}/D" for name, (_, _, q) in read_tree(nl.read_text()).items()
+    tree = read_tree(nl.read_text())
+    fifo = fifo_paths(tree)
+    launch = [f"{name}/D" for name, (_, _, q) in tree.items()
               if q and q.endswith((".stream.sni_data", ".stream.sni_enable"))]
 
     def evaluate(stage, names):
         sdf = out / f"{stage}.sdf"
-        trimmed = stage in ("trim", "guard")
+        trimmed = stage in ("trim", "sized", "guard")
         if stage != "single":
             mask(sdf, names, bypass if trimmed else ())
 
@@ -251,6 +284,11 @@ def select(out, corners, libs, memory, nl, spef, layout):
                 env["HOLD_MASK"] = str(sdf)
             if stage == "trim" and launch:
                 env["SNI_LAUNCH"] = " ".join(launch)
+                env["SNI_HEADROOM"] = "1"
+            if stage == "sized" and corner == slow:
+                env["READ_HEADROOM"] = "1"
+            if stage == "guard" and "_fast_" in corner:
+                env["FIFO_PATHS"] = fifo_pin_list(fifo)
             path = out / f"{stage}-{corner}.rpt"
             with path.open("w") as log:
                 subprocess.run(["sta", "-no_init", "-exit", str(TCL)], env=env, stdout=log,
@@ -296,9 +334,6 @@ def select(out, corners, libs, memory, nl, spef, layout):
     for name, driver in output_drivers((out / f"single-{typical}.rpt").read_text()).items():
         setup.setdefault(name, driver)
     bypass = preview_trim(nl, preview, setup)
-    with (out / "setup.txt").open("w") as f:
-        for name, (kind, strength) in sorted(setup.items()):
-            print(name, kind, strength, file=f)
     # A short path to a macro or its clock gate can be hidden behind a
     # worse register path. Protect every such sink, regardless of path rank.
     eligible = {n for n in eligible if not any(
@@ -310,8 +345,19 @@ def select(out, corners, libs, memory, nl, spef, layout):
     if not keep:
         raise ValueError("No hold candidates passed the combined screen")
     projected, _ = evaluate("trim", keep)
-    reports = ((out / f"trim-{corner}.rpt").read_text() for corner in corners)
-    drivers = launch_buffers(reports, layout.read_text())
+    if any(q == "waiting" for _, _, q in tree.values()):
+        drivers = critical_drivers((out / f"trim-{slow}.rpt").read_text(), setup)
+        preview_trim(nl, preview, setup, drivers)
+        projected, _ = evaluate("sized", keep)
+        drivers.update(critical_drivers((out / f"sized-{slow}.rpt").read_text(), setup))
+        preview_trim(nl, preview, setup, drivers)
+        projected, _ = evaluate("sized", keep)
+    else:
+        reports = ((out / f"trim-{corner}.rpt").read_text() for corner in corners)
+        drivers = launch_buffers(reports, layout.read_text())
+    with (out / "setup.txt").open("w") as f:
+        for name, (kind, strength) in sorted(setup.items()):
+            print(name, kind, strength, file=f)
     # A repeater already resized in the preview must not be sized twice.
     with (out / "launch.txt").open("w") as f:
         for name, drive in sorted(drivers.items()):
@@ -326,6 +372,11 @@ def select(out, corners, libs, memory, nl, spef, layout):
     # The first trim screen also masks delays we decided to keep. Restore
     # those arcs before choosing new delay cells on the projected tree.
     guarded, _ = evaluate("guard", keep)
+    fast, = out.glob("guard-*fast*.rpt")
+    with (out / "fifo.txt").open("w") as f:
+        slow_report = (out / f"guard-{slow}.rpt").read_text()
+        for pin, cells in sorted(fifo_padding(fast.read_text(), slow_report).items()):
+            print(pin, *cells, file=f)
     if any(guarded[n] < GUARD_NS for n in keep):
         raise ValueError("Final trim preview missed the hold guard")
     with (out / "destinations.csv").open("w", newline="") as f:

@@ -28,6 +28,8 @@ module power_tb;
     localparam [10:0] PS2_FRAME = {1'b1, 1'b0, 8'h1c, 1'b0};
     integer rows, cycles, count, lane, row, nibble, i, active_ticks;
     reg [1:0] active_lanes;
+    wire dual_rx = $test$plusargs("rx_quiet") || $test$plusargs("rx_noise") ||
+                   $test$plusargs("rx_extra");
     initial begin
         active_lanes = $test$plusargs("stopped") ? 2'b00 :
                        $test$plusargs("spi0") ? 2'b01 :
@@ -56,12 +58,32 @@ module power_tb;
             stimulus = wave[0];
         end
         if ($test$plusargs("ps2")) stimulus = 8'h33;
+        if (dual_rx) begin
+            // The last load selected lane 1. Write the high pair in
+            // every case so REQ/ACK polarity and setup time match.
+            // On rev 5 either write just selects lane 0.
+            command(0, $test$plusargs("rx_extra") ? 10 : 8);
+            command(0,1);
+            stimulus = 8'h11;
+        end
         if (active_lanes == 2'b01) command(0,0);
         if (|active_lanes) command(1,active_lanes == 2'b11 ? 3 : 1);
         // Include cell pins. Dumping only the flat module covers just its ports.
         $dumpfile("activity.vcd");
         $dumpvars(0,dut);
-        if ($test$plusargs("usb_rx") || $test$plusargs("ether_rx")) begin
+        if (dual_rx) begin
+            if (cycles != 60000) $fatal(1,"Wrong UART window");
+            // One millisecond at 60 MHz. Optional 5 MHz activity on P3
+            // of lane 1 during the gap. Both lanes receive 0xA5, 8N1.
+            for (i=0;i<cycles-5210;i=i+1) begin
+                if (!$test$plusargs("rx_quiet") && i%6 == 0) stimulus[7] = !stimulus[7];
+                @(negedge clk);
+            end
+            for (i=0;i<10;i=i+1) begin
+                stimulus = ((10'h34a >> i) & 1) ? 8'h11 : 8'h00;
+                repeat (521) @(negedge clk);
+            end
+        end else if ($test$plusargs("usb_rx") || $test$plusargs("ether_rx")) begin
             for (i=0;i<cycles;i=i+1) begin
                 stimulus = wave[i];
                 @(negedge clk);
@@ -126,9 +148,15 @@ module power_tb;
             command(7,12);
             if (data[3:0] !== 0) $fatal(1,"Undrained TX FIFO");
             command(7,13);
-            if (data[3:0] !== ($test$plusargs("ps2") ? 1 :
+            if (data[3:0] !== (($test$plusargs("ps2") || dual_rx) ? 1 :
                               $test$plusargs("loopback") && active_lanes[lane] ? 8 : 0))
                 $fatal(1,"Wrong RX depth");
+            if (dual_rx) begin
+                command(5,0);
+                if (data[3:0] !== 5) $fatal(1,"Bad UART low nibble");
+                command(6,0);
+                if (data[3:0] !== 10) $fatal(1,"Bad UART high nibble");
+            end
             if ($test$plusargs("guard") || $test$plusargs("pin") ||
                 $test$plusargs("combined")) begin
                 command(7,14);

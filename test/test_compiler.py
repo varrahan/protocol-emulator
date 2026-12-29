@@ -198,6 +198,8 @@ def test_named_compilation(name, optimize, tmp_path):
 
 
 @pytest.mark.parametrize("file", ["buffer_check", "spi_responder", "spi_accumulator", "i2c_tree",
+                                  "sensor", "stdlib/i2c_target", "stdlib/i2c_read",
+                                  "stdlib/jtag_idcode", "stdlib/can_tx",
                                   "stdlib/raw_tx", "stdlib/raw_rx"])
 def test_additional_sources(file, tmp_path):
     for optimize in (False, True):

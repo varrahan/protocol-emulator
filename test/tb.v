@@ -7,11 +7,13 @@
 module tb ();
 
   // Dump the signals to a FST file. You can view it with gtkwave or surfer.
+`ifndef CHECK_SLEEP
   initial begin
     $dumpfile("tb.fst");
     $dumpvars(0, tb);
     #1;
   end
+`endif
 
   // Wire up the inputs and outputs:
   reg clk;
@@ -35,6 +37,17 @@ module tb ();
   );
 
 `ifndef GL_TEST
+`ifdef CHECK_SLEEP
+  wire [7:0] ref_out, ref_oe, ref_host;
+  always_clocked_reference reference (
+      .clk(clk), .rst_n(rst_n), .ena(ena), .ui_in(ui_in), .uio_in(uio_in),
+      .uo_out(ref_host), .uio_out(ref_out), .uio_oe(ref_oe)
+  );
+  // Compare settled values after each active edge, including sleep and wake.
+  always @(negedge clk)
+      if (rst_n && {ref_host,ref_out,ref_oe} !== {uo_out,uio_out,uio_oe})
+          $fatal(1, "sleep changed host/pins at %t", $time);
+`endif
   sram_reference ref0 (
       .clk(user_project.lane0.clk), .addr(user_project.lane0.address),
       .read_word(user_project.lane0.read_word), .mem_write(user_project.lane0.mem_write),

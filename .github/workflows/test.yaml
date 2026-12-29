@@ -9,9 +9,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      - name: Install Icarus and Yosys
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog yosys
 
       # Set Python up and install cocotb
       - name: Setup python
@@ -28,8 +28,13 @@ jobs:
 
       - name: Run Python tests and simulate the Rust-built images in RTL
         run: |
-          python -m pytest -q test/test_tools.py test/test_optimizer.py test/test_simulator.py test/test_stdlib.py test/test_clean.py
+          python -m pytest -q test/test_tools.py test/test_optimizer.py test/test_simulator.py test/test_stdlib.py test/test_clean.py test/test_sensor.py test/test_lab.py
+          python -m pytest -q test/test_setup_paths.py test/test_hold_eco.py test/test_clock_trim.py
+          make test-formal
+          make test-sleep
           make test
+          make lab-capture
+          git diff --exit-code -- docs/protocol-lab.html
 
       - name: Test Summary
         uses: test-summary/action@v2.6

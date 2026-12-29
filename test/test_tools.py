@@ -116,6 +116,29 @@ def test_fifo_route_commands():
     assert calls == [(7, 15), (7, 15)]
 
 
+def test_wake_mask_commands():
+    h = Emulator(None, None)
+    calls = []
+    h.command = lambda code, data=0: calls.append((code, data)) or (6 if code == 7 else 9)
+    for channel, mask in [(2, 0), (0, -1), (0, 16), (1, 2.5)]:
+        with pytest.raises(ValueError):
+            h.set_wake_mask(channel, mask)
+    assert not calls
+    h.set_wake_mask(1, 9)
+    assert calls == [(7, 15), (0, 1), (0, 5), (0, 10), (0, 2)]
+    assert h.wake_mask(0) == 9
+    assert calls[-3:] == [(7, 15), (0, 0), (0, 2)]
+    with pytest.raises(RuntimeError, match="readback"):
+        h.set_wake_mask(0, 0)
+    calls.clear()
+    h.command = lambda code, data=0: calls.append((code, data)) or 5
+    with pytest.raises(RuntimeError, match="revision 6"):
+        h.set_wake_mask(1, 15)
+    with pytest.raises(RuntimeError, match="revision 6"):
+        h.wake_mask(0)
+    assert calls == [(7, 15), (7, 15)]
+
+
 def test_busy_or_missing_hardware():
     writes = []
     h = Emulator(writes.append, lambda: 0, delay=lambda us: None, polls=2)

@@ -45,6 +45,7 @@ test-pec: check-golden
 	python -m pytest -q test/test_assembly.py test/test_compiler.py
 
 test-tools: test-pec
+	python -m pytest -q test/test_sensor.py test/test_lab.py test/test_setup_paths.py
 	python -m pytest -q test/test_tools.py test/test_optimizer.py test/test_simulator.py test/test_stdlib.py \
 		test/test_hold_eco.py test/test_clock_trim.py test/test_sram_energy.py test/test_power_audit.py test/test_power_grid.py \
 		test/test_sni_core_clock.py test/test_clean.py
@@ -78,6 +79,7 @@ rtl-programs: check-golden
 		$(PEC) compile "$$src" --report -o "$$out.bin" 2>"$$out.report" || { cat "$$out.report" >&2; exit 1; }; \
 	done
 	$(PEC) assemble examples/bridge_spi_tx.asm -o target/release/rtl/bridge_spi_tx.bin
+	$(PEC) assemble examples/status_wire.asm -o target/release/rtl/status_wire.bin
 	$(PEC) compile examples/buffer_check.pe --no-opt -o target/release/rtl/buffer_check.no-opt.bin
 
 test-rust: test-pec
@@ -96,6 +98,16 @@ test: rtl-programs
 	$(MAKE) -C test -B PROGRAMS_READY=1
 	cd test && python -m cocotb_tools.check_results "$(COCOTB_RESULTS_FILE)"
 
+.PHONY: lab-capture lab
+lab-capture: rtl-programs
+	mkdir -p test/output
+	$(MAKE) -C test -B PROGRAMS_READY=1 SIM_BUILD=sim_build/lab COCOTB_TEST_MODULES=lab_checks COCOTB_RESULTS_FILE=output/lab.xml
+	python -m cocotb_tools.check_results test/output/lab.xml
+	python -m tools.lab build
+
+lab: toolchain
+	python -m tools.lab serve
+
 test-bridge: rtl-programs
 	mkdir -p test/output
 	BRIDGE_SWEEP=1 $(MAKE) -C test -B PROGRAMS_READY=1 SIM_BUILD=sim_build/bridge COCOTB_TEST_MODULES=route_checks COCOTB_RESULTS_FILE=output/bridge.xml
@@ -108,8 +120,15 @@ harden: config
 	$(TT) --print-warnings --print-stats --create-tt-submission
 
 check-layout:
-	python scripts/check_layout.py
-	python scripts/check_clocks.py
+	# Report both sets of margins even if one fails. Either failure blocks packaging.
+	@status=0; \
+	python scripts/check_layout.py || status=$$?; \
+	python scripts/check_clocks.py || status=$$?; \
+	exit $$status
+
+.PHONY: setup-report
+setup-report:
+	python scripts/setup_paths.py
 
 hold-report:
 	python scripts/hold_report.py
@@ -127,6 +146,19 @@ precheck:
 
 test-packet-gates:
 	$(EDA) yosys -Q -s test/packet_gates.ys
+
+.PHONY: test-sleep test-formal test-archive
+test-sleep: rtl-programs
+	mkdir -p test/output
+	$(MAKE) -C test -B sim CHECK_SLEEP=1 PROGRAMS_READY=1 SIM_BUILD=sim_build/sleep COCOTB_RESULTS_FILE=output/sleep.xml
+	python -m cocotb_tools.check_results test/output/sleep.xml
+
+test-formal: rtl-programs
+	python scripts/prove.py
+
+ARCHIVE ?= test/output/revision6-active-evidence.zip
+test-archive: rtl-programs
+	python scripts/check_gate_archive.py "$(ARCHIVE)"
 
 test-gl: rtl-programs
 	cp tt_submission/$$($(TT) --print-top-module).v test/gate_level_netlist.v

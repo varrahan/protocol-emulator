@@ -72,14 +72,15 @@ def check_interface_clocks(flops, parents):
         raise ValueError("Unexpected always-on synchronizer clocks")
     if parents.get("core_gate") != "" or parents.get("interface_gate") != "core_gate":
         raise ValueError("Unexpected interface clock parent")
-    if "core_gate" in flops.values():
-        raise ValueError("Register bypasses the interface gate")
+    if {q for q, gate in flops.items() if gate == "core_gate"} != {"waiting"}:
+        raise ValueError("Only the wait grant may bypass the interface gate")
     # Output buffers can rename ACK, ERROR and the four reply bits.
     history = {f"lane{lane}.capture.prev[{i}]" for lane in range(2) for i in range(4)}
     interface = {q for q, gate in flops.items() if gate == "interface_gate"}
-    if len(interface) != 17 or not history | {"selected"} <= interface:
+    masks = {f"wake{lane}[{i}]" for lane in range(2) for i in range(4)}
+    if len(interface) != 25 or not history | masks | {"selected"} <= interface:
         raise ValueError(f"Unexpected interface clock sinks: {sorted(interface)}")
-    print("Verified 32 always-on synchronizer flops and 17 gated interface flops")
+    print("Verified 32 always-on synchronizers, one core wait grant and 25 gated interface flops")
 
 
 def check_packet_clocks(flops, parents):
@@ -270,11 +271,19 @@ def fifo_paths(tree):
     return groups
 
 
+def fifo_pin_list(groups):
+    return "\n".join(
+        direction + " {" + " ".join(n + "/CLK" for n in sorted(launch)) + "} {"
+        + " ".join(n + "/D" for n in sorted(capture)) + "}"
+        for direction, (launch, capture) in groups.items())
+
+
 def check_path_margins(corner, kind, gate_min, groups, reports):
     check, limits = {"min": ("hold", HOLD_FLOORS), "max": ("setup", SETUP_FLOORS)}[kind]
     gate_floor, *floors = limits[corner]
+    failures = []
     if not math.isfinite(gate_min) or gate_min < gate_floor:
-        raise ValueError(f"{corner} enable {check} {gate_min} ns below {gate_floor} ns")
+        failures.append(f"{corner} enable {check} {gate_min} ns below {gate_floor} ns")
     if list(groups) != ["RX0-TX1", "RX1-TX0"] or len(reports) != len(groups):
         raise ValueError(f"Missing FIFO {check} report")
     for (direction, (launch, capture)), floor, report in zip(groups.items(), floors, reports):
@@ -288,8 +297,10 @@ def check_path_margins(corner, kind, gate_min, groups, reports):
             raise ValueError(f"{corner} incomplete {direction} {check} coverage")
         worst = min(slacks)
         if not math.isfinite(worst) or worst < floor:
-            raise ValueError(f"{corner} {direction} {check} {worst} ns below {floor} ns")
+            failures.append(f"{corner} {direction} {check} {worst} ns below {floor} ns")
         print(f"{corner} {direction} {len(slacks)} FIFO destinations, min {check} {worst:.6f} ns")
+    if failures:
+        raise ValueError("\n".join(failures))
 
 
 def check(run):
@@ -322,10 +333,7 @@ def check(run):
     tree = read_tree(text)
     check_sram_clocks(tree)
     groups = fifo_paths(tree)
-    fifo_pins = "\n".join(
-        direction + " {" + " ".join(n + "/CLK" for n in sorted(launch)) + "} {"
-        + " ".join(n + "/D" for n in sorted(capture)) + "}"
-        for direction, (launch, capture) in groups.items())
+    fifo_pins = fifo_pin_list(groups)
     check_bank_clocks(flops, banks)
     check_packet_clocks(flops, parents)
     check_packet_banks(flops, parents)
@@ -334,6 +342,7 @@ def check(run):
         owners = {r["destination"]: r["cell"] for r in csv.DictReader(f)}
     out = run / "clock-checks"
     out.mkdir(exist_ok=True)
+    failures = []
     for corner in config["STA_CORNERS"]:
         env = dict(os.environ, NETLIST=str(netlist), PARASITICS=str(parasitics),
                    CONSTRAINTS=str(sta / corner / "resolved.sdc"),
@@ -383,8 +392,13 @@ def check(run):
             if set(endpoints) != gates:
                 raise SystemExit(f"{corner} {kind} gate mismatch {set(endpoints) ^ gates}")
             print(f"{corner} {len(gates)} gates, worst {kind} slack {min(endpoints.values()):.4f} ns")
-        check_path_margins(corner, "min", min(paths["min"].values()), groups, hold_reports)
-        check_path_margins(corner, "max", min(paths["max"].values()), groups, setup_reports)
+        for kind, reports in (("min", hold_reports), ("max", setup_reports)):
+            try:
+                check_path_margins(corner, kind, min(paths[kind].values()), groups, reports)
+            except ValueError as error:
+                failures.append(str(error))
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,60 @@ import pytest
 
 from scripts.power_vcd import normalize
 from scripts.sram_audit import bits, calc, cross_check, measure
+from scripts.wake_report import clock_edges
+
+
+def test_active_power_comparison():
+    from scripts import active_power as power
+    ref = power.read(power.BASELINE)
+    # Replay the original regression, then emulate an improvement on active
+    # clocks only. The audit must still reject any lost idle savings.
+    audit = {}
+    for k, old in ref.items():
+        case = {"cycles": old["cycles"]}
+        for tag, name in (("estimate", "total"), ("dynamic", "dynamic"),
+                          ("stock", "stock"), ("clock_tree", "clock_tree")):
+            for label, layout in (("before", "merged5"), ("after", "rev6")):
+                case[f"{tag}_{label}_mW"] = float(old[f"{layout}_{name}_uW"]) / 1000
+        for tag in ("pulses", "reads", "writes"):
+            case[tag + "_before"] = case[tag + "_after"] = old["rev6_" + tag]
+        audit[k] = case
+    with pytest.raises(ValueError, match="active power"):
+        power.check(power.compare(ref, audit))
+    for (name, _), case in audit.items():
+        if name in power.ACTIVE:
+            case["estimate_after_mW"] = case["estimate_before_mW"] * .98
+    power.check(power.compare(ref, audit))
+    row = audit["waiting", power.CORNERS[0]]
+    row["estimate_after_mW"] += .005
+    with pytest.raises(ValueError, match="lost idle"):
+        power.check(power.compare(ref, audit))
+    for field, value, message in (("cycles", "2", "window"), ("reads_after", "9", "memory"),
+                                  ("estimate_before_mW", .123, "control"),
+                                  ("estimate_after_mW", float("nan"), "invalid")):
+        prev = row[field]
+        row[field] = value
+        with pytest.raises(ValueError, match=message):
+            power.compare(ref, audit)
+        row[field] = prev
+    audit.popitem()
+    with pytest.raises(ValueError, match="workload"):
+        power.compare(ref, audit)
+
+
+def test_nested_clock_counts(tmp_path):
+    path = tmp_path / "case.vcd"
+    header = (b"$var wire 1 ! clk $end\n$var wire 1 a+ core_clk $end\n"
+              b"$var wire 1 ? interface_clk $end\n$enddefinitions $end\n")
+    values = b"#0\n0!\n0a+\n0?\n#1\n1!\n1a+\n#2\n0!\n0a+\n#3\n1!\n#4\n0!\n"
+    path.write_bytes(header + values)
+    assert clock_edges(path, 2) == (1, 0)
+    with pytest.raises(ValueError, match="clock counts"):
+        clock_edges(path, 3)
+    for extra in (b"x?\n", b"1a+\n", b"1?\n0?\n1?\n0?\n"):
+        path.write_bytes(header + values + extra)
+        with pytest.raises(ValueError):
+            clock_edges(path, 2)
 
 HEADER = b"""$timescale
     1ps

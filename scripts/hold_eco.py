@@ -7,10 +7,10 @@ import re
 
 if __package__:
     from .fast_hold import clock_nets
-    from .margin_hold import verify_margin
+    from .margin_hold import check_pad_tracks, fifo_readings, margin_reports, verify_margin
 else:
     from fast_hold import clock_nets
-    from margin_hold import verify_margin
+    from margin_hold import check_pad_tracks, fifo_readings, margin_reports, verify_margin
 
 GUARD_NS = 0.110
 # Keep additional margin for estimating a post-trim layout on pre-trim RC.
@@ -81,7 +81,9 @@ def check_selection(step, removed):
 
 def check_setup_drivers(step, initial, final):
     """Check all signal repeater substitutions, including unexpected changes."""
-    pattern = re.compile(r"\bsg13cmos5l_((?:buf|inv)_\d+)\s+(\S+)\s+\(")
+    pattern = re.compile(
+        r"\bsg13cmos5l_((?:buf|inv|nor2b?|nor3|nor4|nand2b?|and[234]|or[234]|mux2|a21oi?)_\d+)"
+        r"\s+(\S+)\s+\(")
 
     def drivers(text):
         # CTS names containing a hierarchy separator are escaped in Verilog.
@@ -114,7 +116,7 @@ def check_setup_drivers(step, initial, final):
     print(f"Verified {len(changes)} setup driver substitutions")
 
 
-def check_branches(initial, final, added):
+def check_branches(initial, final, added, guards=()):
     """Verify the split nets preserve the original driver and every load."""
     def signals(text):
         return {net: set(re.findall(r"\( (\S+) (\S+) \)", pins))
@@ -122,28 +124,78 @@ def check_branches(initial, final, added):
 
     original = signals(initial)
     routed = signals(final)
+    tracked = added | set(guards)
     connections = {(inst, port): net for net, pins in routed.items()
-                   for inst, port in pins if inst in added}
+                   for inst, port in pins if inst in tracked}
+    isolated = {}
     required = {("lane0.sram_hi", "A_REN"), ("lane1.exec_gate", "GATE")}
     for name in added:
-        src = connections.get((name, "A"))
+        load = (name, "A")
+        src = connections.get(load)
         dst = connections.get((name, "X"))
+        # The SRAM enable can already have a private timing guard when
+        # the branch is split. Walk through only a verified series chain.
+        seen = set()
+        while src in routed and src not in original:
+            other = routed[src] - {load}
+            if len(other) != 1:
+                raise ValueError(f"Shared timing guard at {name}")
+            driver, port = next(iter(other))
+            if driver not in guards or port != "X" or driver in seen:
+                raise ValueError(f"Unexpected timing guard at {name}")
+            seen.add(driver)
+            load = (driver, "A")
+            src = connections.get(load)
         if src not in original or dst not in routed or src == dst:
             raise ValueError(f"Missing signal branch at {name}")
         loads = routed[dst] - {(name, "X")}
-        restored = (routed[src] - {(name, "A")}) | loads
+        restored = (routed[src] - {load}) | loads
         if restored != original[src] or not 1 <= len(loads) <= 8:
             raise ValueError(f"Changed signal loads at {name}")
         if len(loads) == 1 and loads <= required:
+            if seen:
+                isolated["/".join(next(iter(loads)))] = name + "/A"
             required -= loads
         elif len(loads) < 2 or not any(inst.startswith("ANTENNA_") for inst, _ in loads):
             raise ValueError(f"Unexpected signal branch at {name}")
     if required:
         raise ValueError("Missing enable isolation")
     print(f"Verified {len(added)} isolated signal branches")
+    return isolated
 
 
-def check_padding(plan, nets, guards):
+def fifo_padding(report, slow_report=None):
+    """Reserve hold on the two routes without spending their entire setup slack.
+
+    A local sd1 delay is about 78 ps at FF. Use one sd3 in place of
+    three sd1 cells, and budget 100 ps of setup per unit. Final checks
+    still use the real routed slacks at all three corners.
+    """
+    views = fifo_readings(report)
+    # A different, slower launch may also reach this data pin. Preserve
+    # the same slow-corner setup budget as the general hold planner.
+    setup = {pin: float(v) for pin, v in re.findall(
+        r"^D_MARGIN (\S+) \S+ (\S+)", slow_report or "", re.M)}
+    plan = {}
+    for name, target, floor in (("RX0-TX1", .475, 14.39), ("RX1-TX0", .655, 14.69)):
+        low, high = views[name]
+        for reg, value in low.items():
+            need = math.ceil((target - value) / .078)
+            units = min(need, math.floor((high[reg] - floor) / .100))
+            if units > 0:
+                long, short = divmod(units, 3)
+                chain = ["sg13cmos5l_dlygate4sd3_1"] * long + ["sg13cmos5l_dlygate4sd1_1"] * short
+                pin = reg + "/D"
+                if slow_report is not None:
+                    if pin not in setup or not math.isfinite(setup[pin]):
+                        raise ValueError(f"Missing slow FIFO setup at {pin}")
+                    chain = chain[:max(0, 1 + math.floor((setup[pin] - 2.65) / .75))]
+                if chain:
+                    plan[pin] = chain
+    return plan
+
+
+def check_padding(plan, nets, guards, fifo=None, isolated=None):
     """Match each routed delay output to its planned register or SRAM pin."""
     expected = {}
     for row in plan:
@@ -155,11 +207,21 @@ def check_padding(plan, nets, guards):
         required = 2.65 + (stages - 1) * 0.75 if long else 2.25
         limit = 0.210 if ".sram_" in pin else 0.170
         master = "sg13cmos5l_dlygate4sd3_1" if long else "sg13cmos5l_dlygate4sd1_1"
+        if fifo and pin in fifo:
+            chain = fifo[pin]
+            if (pin in expected or row["master"].split() != chain or
+                    not all(map(math.isfinite, (hold, trimmed, setup))) or
+                    setup < 2.65 + (len(chain) - 1) * 0.75):
+                raise ValueError(f"Invalid FIFO guard at {pin}")
+            expected[pin] = chain
+            continue
         if (pin in expected or row["master"] != master or
                 not all(map(math.isfinite, (hold, trimmed, setup))) or
                 (not long and trimmed >= limit) or (stages > 1 and not long) or setup < required):
             raise ValueError(f"Invalid projected delay at {pin}")
-        expected[pin] = (master, stages)
+        expected[pin] = [master] * stages
+    if fifo and not fifo.keys() <= expected.keys():
+        raise ValueError("Missing FIFO guard")
 
     # Index each delay by its sole sink. Walk back from the protected
     # pin to verify both the length and the cell types on each branch.
@@ -178,9 +240,9 @@ def check_padding(plan, nets, guards):
                 raise ValueError(f"Unexpected routed delay at {name}")
             upstream[sinks[0]] = name
     seen = set()
-    for pin, (master, stages) in expected.items():
-        sink = pin
-        for _ in range(stages):
+    for pin, chain in expected.items():
+        sink = (isolated or {}).get(pin, pin)
+        for master in reversed(chain):
             name = upstream.pop(sink, None)
             if name is None:
                 raise ValueError(f"Incomplete routed delay coverage at {pin}")
@@ -261,21 +323,26 @@ def check_eco(run):
     # Verify the data sizing before any subsequent hold buffers are added.
     pruned, = run.glob("*-project-routepruned/*.nl.v")
     check_setup_drivers(step, nl.read_text(), pruned.read_text())
-    trimmed, = run.glob("*-project-routeclocks/*.nl.v")
-    screen, = run.glob("*-project-marginhold/screen.rpt")
-    verify_margin(trimmed.read_text(), result.read_text(), screen.read_text())
+    trimmed, = run.glob("*-project-routecore/*.nl.v")
+    screen, = run.glob("*-project-marginhold")
+    verify_margin(trimmed.read_text(), result.read_text(), margin_reports(screen))
     trimmed_def, = trimmed.parent.glob("*.def")
     count = check_clock_edits(clock_nets(trimmed_def), clock_nets(final))
     print(f"Verified {count} unchanged clock routes across margin repair")
     if (not after or before - after != selected(run) or after - before != set(added)
             or not all(re.fullmatch(r"hold_guard_\d+", n) for n in added)):
         raise ValueError("Final hold repairs differ from the selected ECO")
-    nets = final.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
+    final_layout = final.read_text()
+    check_pad_tracks(final_layout)
+    nets = final_layout.split("\nNETS ")[1].split("\nEND NETS")[0]
     initial = first.read_text().split("\nNETS ")[1].split("\nEND NETS")[0]
     branches = set(re.findall(r"\bsg13cmos5l_buf_2\s+(branchbuf_eco_\d+)\s+\(", result.read_text()))
-    check_branches(initial, nets, branches)
+    isolated = check_branches(initial, nets, branches, set(added))
     with (step / "padding.csv").open() as f:
-        check_padding(csv.DictReader(f), nets, {name: cells[name] for name in added})
+        fast, = step.glob("guard-*fast*.rpt")
+        slow, = step.glob("guard-*slow*.rpt")
+        check_padding(csv.DictReader(f), nets, {name: cells[name] for name in added},
+                      fifo_padding(fast.read_text(), slow.read_text()), isolated)
     check_selection(step, before - after)
     print(f"Primary clock preserved across {len(ref[2])} route records. "
           f"Pruned {len(before-after)} of {len(before)} holds, added {len(added)}, {len(after)} remain.")

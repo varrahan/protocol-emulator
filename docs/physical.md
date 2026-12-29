@@ -1,5 +1,21 @@
 # IHP physical design
 
+## Revision 6
+
+The wait grant is the only register clocked directly by the core gate.
+The interface gate owns 25 registers, including the two four-bit wake
+masks. Both input synchronizers remain on the primary clock. The clock
+planner checks the new balancing chains before removing serial stages,
+and the layout checker reconstructs the clock connections after routing.
+The wait register shares an existing gated clock branch. After clock
+trimming, the flow removes its private delay chain, shortens the two
+packet branches, reroutes the affected nets and re-extracts delays
+before hold repair. The [revised power and timing report](revision6-active.md)
+compares the result with both Revision 5 layouts and the first Revision 6
+build. The [output driver repair and timing audit](revision6-setup.md)
+cover the subsequent reroute and distinguish both launch edges at the
+shared output pins. Use a 50% duty cycle for the quoted 60 MHz margins.
+
 ## Combined revision 5 design
 
 The active 6 × 4 configuration keeps the revision 5 FIFO routes, four

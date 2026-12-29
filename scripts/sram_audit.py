@@ -243,7 +243,10 @@ def read_rows(path):
     with path.open() as f:
         rows = list(csv.DictReader(f))
     records = {(r['workload'], r['corner']): r for r in rows}
-    if len(rows) != len(records) or len(rows) != 51:
+    cases = Path(__file__).resolve().parents[1] / 'test/power_cases.txt'
+    expected = {(line.split()[0], corner) for line in cases.read_text().splitlines()
+                for corner in ('typ_1p20V_25C', 'slow_1p08V_125C', 'fast_1p32V_m40C')}
+    if len(rows) != len(records) or records.keys() != expected:
         raise ValueError(f"Missing or duplicate workloads in {path}")
     return records
 
@@ -327,7 +330,8 @@ def verify(folder, key, terms, raw, audit):
     return dict(cycles=int(audit['cycles']), pins=pins, checked=matched,
                 pulses=int(audit['pulses']), reads=int(audit['reads']), writes=int(audit['writes']),
                 stock=float(raw['total_mW']), edge_only=float(audit['total_mW']),
-                propagated=propagated[-1], logic=logic, **terms,
+                # The OpenSTA Clock group is distinct from SRAM A_CLK energy.
+                propagated=propagated[-1], clock_tree=propagated[2], logic=logic, **terms,
                 minimum=base+terms['in_low']+terms['out_low'],
                 maximum=base+terms['in_high']+terms['out_high'],
                 estimate=estimate, sram=estimate-logic, dynamic=dynamic,
@@ -361,7 +365,7 @@ def compare(folder, control, split, jobs):
             raise ValueError('Window lengths differ')
         row = dict(workload=task, corner=corner, cycles=before['cycles'])
         for field in ('estimate', 'dynamic', 'chip_leakage', 'internal', 'switching', 'sram',
-                      'stock', 'edge_only', 'propagated', 'logic', 'independent',
+                      'stock', 'edge_only', 'propagated', 'clock_tree', 'logic', 'independent',
                       'joint', 'clock', 'inputs', 'sta_inputs', 'outputs', 'leakage',
                       'minimum', 'maximum', 'pins', 'checked', 'pulses', 'reads', 'writes'):
             for tag, data in [('before', before), ('after', after)]:

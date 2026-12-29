@@ -64,26 +64,38 @@ and bytes via the optional FIFO routes. Pin-level loopback uses external wiring.
 
 The [top level](../src/project.v) continuously clocks both synchronizer
 stages for all host and pin inputs. The integrated `core_gate` opens on
-reset (including deselection), a pending synchronized request, or either
-running flag. It supplies both channels, the four SRAM clock gates and the
-interface gate. All state stays powered. Outside reset, changes to pins
-or host payload bits leave this gate closed when both channels are
-stopped and there is no request.
+reset (including deselection), a pending synchronized request or work on
+either lane. It supplies both channels, the four SRAM clock gates, the
+interface gate and the wait register. All state stays powered. Pin changes
+alone cannot reopen the gate when both channels are stopped.
+
+Revision 6 can pause the common clock after a stable miss that loops back
+to the same pin or TX-valid rule. Both lanes must be stopped or eligible,
+both packet engines asleep and neither FIFO link transferring. An armed
+measurement, countdown, pin abort, match or changing wake input prevents
+sleep. The last active edge registers the decision. Polling a TX predicate
+is safe because only the host and the other lane can provide new data.
+
+For each running lane, either sample of a pin predicate or WATCH guard
+automatically enables wake on that pin. The programmable mask adds pins.
+A change relative to saved history on any enabled input opens the clock
+for the next ordinary evaluation. This includes a one-cycle pulse. Once
+awake, the interface refreshes all history bits before the next row.
+Ignored pins can have stale history only while the current row and guard
+do not inspect them. A wake itself does not advance the PC.
 
 The child `interface_gate` clocks eight pin history bits, seven host response
-and selection bits and two route bits. It opens on reset, a synchronized
-request or a difference between `pin_sync` and `pin_prev`. If it skips a
-core edge, pin history already holds the value that edge would have written.
-While a channel runs, the leading and trailing edges of a synchronized pin
-pulse each cause a sample, even on successive cycles. FIFO transfers
+and selection bits, eight extra wake bits and two route bits. Given an
+active core clock, it opens on reset, a synchronized request or a difference
+between `pin_sync` and `pin_prev`. FIFO transfers
 continue on the channel clocks without requiring a host transaction.
 
 A request gets the ordinary ACK edge, including when the command is
 rejected. A pin debug read uses the live synchronized sample. An accepted
 START clocks the synchronized inputs into pin history and primes SRAM.
 Row zero sees the next pair of samples one clock later. This preserves
-first-edge detection for single and simultaneous starts. A channel waiting
-for a predicate is still running, so its local gates control the savings.
+first-edge detection for single and simultaneous starts. Sleeping lanes
+still report running and retain their output levels and enables.
 
 ### Execution clock gating
 
@@ -245,6 +257,9 @@ Reset also selects channel 0 and clears the handshake.
 | Command | Data | Operation |
 | --- | --- | --- |
 | 0 | 0 or 1 | Select channel in bit 0 and return its status |
+| 0 | 2 | Read the selected channel's extra wake mask in bits 3..0 |
+| 0 | 4..7 | Set extra wake bits P1:P0 from data bits 1..0 while stopped |
+| 0 | 8..11 | Set extra wake bits P3:P2 from data bits 1..0 while stopped |
 | 1 | 0 | Stop and clear selected channel, including prior image and FIFOs |
 | 1 | 1 | Start selected channel from row 0 |
 | 1 | 2 | Stop selected channel |
@@ -283,7 +298,16 @@ channel can see different instants.
 | --- | --- |
 | 12, 13 | TX and RX occupancy respectively, each 0..8 |
 | 14 | Bit 3 equality, bit 2 guard armed, bits 1..0 last guard cause (0 none, 1 pin abort, 2 timeout) |
-| 15 | Engine revision, currently 5 |
+| 15 | Engine revision, currently 6 |
+
+Program the optional mask **after loading and before starting**. For example,
+`host.set_wake_mask(1, 0b1000)` adds local P3 (chip P7) on lane 1.
+`host.wake_mask(1)` returns the programmed bits alone. The two writes are
+independent. A write while that lane runs returns ERROR and leaves its mask
+unchanged. STOP preserves the mask, CLEAR zeros the selected mask, and
+reset or deselection zeros both. Zero gives automatic wake only. Set all
+four bits to wake on every local transition. Neither setting can suppress
+a necessary wake. Existing images and documented selects 0/1 are unchanged.
 
 Use `revision()`, `queue_levels(channel)` and `event_status(channel)`
 on the host. Existing images assembled for revision 1 retain their ordinary

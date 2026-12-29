@@ -5,6 +5,13 @@ and `make check` from the repository root. Plain `make` builds `pec` and
 the library programs. Use `make test-rust test` for the binary comparisons
 and RTL simulations without the physical design checks.
 
+The [sensor and peripheral checks](peripheral_checks.py) run on RTL and
+functional gates. The [verification notes](../docs/peripherals.md#verification-boundaries)
+explain the SAT properties, mutation tests and forced-open clock comparison.
+Run `make lab-capture` separately to regenerate the [trace lab](../docs/lab.md).
+Its [recording bench](lab_checks.py) uses the hardware PCs for display
+and checks the results against independent pin-level expectations.
+
 The [tool tests](test_tools.py) check image encoding, branch and dispatch
 bounds, input validation, timeouts and rejection. The [assembly tests](test_assembly.py)
 compare the SPI responder with its golden image,
@@ -36,6 +43,7 @@ on the simulator comparisons. See [the test procedure](../docs/simulator.md#rtl-
 
 | Test | Observations |
 | --- | --- |
+| Revision 6 wake masks | Exercise all 16 values on both lanes, writes while running, CLEAR, STOP, reset, stale history, one-cycle pulses, previous-sample matches and WATCH aborts |
 | SPI simulator comparison | Compare both target engines after every clock across a partial command, full timeout, eight-command burst and all 256 command values |
 | Transfer simulator comparison | Compare timed sampling, clock stretching, pulse generation, pulse measurement, level wait, SRAM writes and reads, FIFO delivery and halt |
 | I²C tree simulator comparison | Check open-drain bits, STOP, both NACKs, bounded stretches, four stuck-clock cases and queued writes against the model on every clock |
@@ -109,10 +117,12 @@ the named images against the golden files outside the timed region.
 
 ## RTL activity and physical checks
 
-The six RTL-only [activity tests](power_checks.py) count gated clock
+The seven RTL-only [activity tests](power_checks.py) count gated clock
 edges. The shared gate stays closed for 96 cycles of input noise, pulses
-once per stopped command (including rejection), clocks every cycle with
-one lane waiting on TX, closes after STOP and reopens on reset. The interface
+once per stopped command (including rejection), pulses twice in a
+64-cycle TX wait, closes after STOP and reopens on reset. The mask sweep
+counts both transitions of each of eight inputs for every extra mask on
+each lane. It also checks rejection of unrelated UART noise. The interface
 gate test covers a stopped input change, a one-cycle pulse, back-to-back
 changes, idle waits, host replies and reset. The first RTL and gate test
 also checks both packet engines for a known idle state before any SRAM read.
@@ -157,12 +167,12 @@ It proves the legal receive phases are invariant and that every changed
 word in the four banks has its enable asserted. The 40 assertions include
 reset, cancellation, edge-driven operation and the three moved counters.
 
-`make check-layout` reconstructs each permitted clock bypass and downsize
-from the routed netlists. It checks one ×8 primary driver and the planned
-×1 and ×2 buffers against the physical layout. It verifies a dedicated gate
+`make check-layout` reconstructs each permitted clock bypass and drive change
+from the routed netlists. It checks the ×8 primary driver and the planned
+×1, ×2, ×4 and ×8 buffers against the physical layout. It verifies a dedicated gate
 on each of the four SRAM banks and requires 40 gates with single-gate FIFO
 storage. It traces all 256 FIFO backing bits,
-256 CRC configuration bits and 692 other packet registers to the
+256 CRC configuration bits and 696 other packet registers to the
 intended clock source. It checks every enable for setup and hold, along
 with minimum clock pulse width and period.
 
@@ -297,7 +307,7 @@ reference word. Each packet read must match its selected 32-bit half.
 Run `make power` after a successful hardening run. The driver in
 [scripts/power.sh](../scripts/power.sh) simulates the routed netlist with
 [power_tb.v](power_tb.v). Both channels load the same [program](power_program.py).
-The seventeen cases cover stopped channels, waiting for TX, a UART frame,
+The original seventeen cases cover stopped channels, waiting for TX, a UART frame,
 dual SPI loopback, pulse transmission, two 4,096-clock delays, a deadline
 while waiting on a pin and one SPI loopback with the other channel stopped.
 They also cover a pin-only guard, a 2,048-clock pulse with and without a
@@ -307,6 +317,10 @@ Two dual-channel workloads send a USB data packet and a minimum-length
 Manchester Ethernet frame. Both check the drive mask and exact active duration.
 Two more receive the corresponding reference waveforms, check for
 unexpected output drive and verify the status, busy flag and byte count.
+Three more cases send 0xA5 to both UART receivers after an idle gap in a
+60,000-cycle window. `rx_quiet` leaves unrelated inputs still. `rx_noise`
+toggles P7 at 5 MHz during the gap. `rx_extra` repeats that stimulus with
+P7 added to lane 1's wake mask. All three check the received bytes.
 The benchmark checks acknowledgement, running status, FIFO occupancy,
 timer edges, guard state, captured width and the received PS/2 byte.
 It excludes configuration and FIFO prefill. The initial
@@ -339,9 +353,12 @@ For a comparison of the old 256 × 64 and split 256 × 32 memories, run
 `make power-audit CONTROL=path/to/previous/routed`. This [paired
 audit](../docs/sram-power-audit.md) checks activity at the actual SRAM
 clocks, restores read-output activity for power analysis and accounts for
-pin energy and extracted loads. It writes all 51 pairs to
+pin energy and extracted loads. It writes all 60 pairs to
 `test/output/sram-audit/full/comparison.csv`. The stock OpenSTA report alone
 can misprice the SRAM clock and omit switching on the read path.
+For the Revision 5 and 6 comparison, run
+`python scripts/wake_report.py test/output/sram-audit/full` to count
+core and interface pulses in both sets of VCDs.
 
 ### Simulation details
 
@@ -350,8 +367,14 @@ tests against the routed unpowered netlist. Gate simulation is functional,
 without SDF. Post-route static timing analysis checks delays separately.
 Icarus ignores the IHP timing checks that drive delayed flip-flop input
 wires. [functional_cells.py](functional_cells.py) creates a zero-delay
-copy under `sim_build/gl` with direct input connections. It preserves the
-cell logic and UDPs, leaving the PDK and routed netlist untouched.
+copy under `sim_build/gl` with direct input connections. For the IHP x1
+and x2 resettable flip-flops, it publishes the UDP result in the
+nonblocking update phase of the same simulation time. This lets each
+zero-delay clock branch sample the previous state before any new Q is
+visible. In particular, the wait grant cannot capture a momentary zero
+when the watchdog rolls from 0x8000 to 0x7fff. The PS/2 partial-frame test
+crosses this boundary. Both sides of a power replay use the same view.
+The PDK, UDP truth tables and routed netlist remain unchanged.
 
 Each simulation replaces `test/results.xml` and `test/tb.fst`. Inspect the
 waveform with `gtkwave test/tb.fst` or `surfer test/tb.fst`. The physical

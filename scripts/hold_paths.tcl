@@ -10,15 +10,25 @@ read_sdc $::env(CONSTRAINTS)
 if {[info exists ::env(HOLD_MASK)]} {
     read_sdf $::env(HOLD_MASK)
     report_worst_slack -min -digits 6
-    # Identify long data-buffer stages on failing SNI half-cycle paths.
+    # Reserve headroom on the half-cycle paths for duty cycle and jitter.
     if {[info exists ::env(SNI_LAUNCH)]} {
         report_checks -to [get_pins $::env(SNI_LAUNCH)] -path_delay max \
-            -slack_max 0.0 -group_path_count 4 -endpoint_path_count 1 \
+            -slack_max [expr {[info exists ::env(SNI_HEADROOM)] ? 1.40 : 0.0}] \
+            -group_path_count 256 -endpoint_path_count 64 \
             -format full -digits 6 -no_line_splits
+    }
+    if {[info exists ::env(READ_HEADROOM)]} {
+        # Data padding on local feedback also consumes setup from SRAM.
+        # Include the full RX register and TX head paths in the sizing pass.
+        foreach group [list [get_pins */D] [get_pins *gate/GATE]] {
+            report_checks -from [get_cells {lane*.sram_lo lane*.sram_hi}] -to $group \
+                -path_delay max -slack_max 3.60 -group_path_count 256 -endpoint_path_count 4 \
+                -format full -digits 6 -no_line_splits
+        }
     }
     # New short paths can bypass all existing repair cells. Record
     # register data pin margins for the final selection at each corner.
-    if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf guard.sdf}} {
+    if {[file tail $::env(HOLD_MASK)] in {confirm.sdf trim.sdf sized.sdf guard.sdf}} {
         foreach pin [get_pins *sram_*/A_*] {
             set name [get_full_name $pin]
             if {[regexp {/A_(DIN|BM|ADDR|REN|WEN)} $name]} {
@@ -31,6 +41,16 @@ if {[info exists ::env(HOLD_MASK)]} {
     }
     foreach pin [get_pins hold*/X] {
         puts "ARC [get_full_name $pin] [get_property $pin slack_min]"
+    }
+    if {[info exists ::env(FIFO_PATHS)]} {
+        foreach {label starts ends} $::env(FIFO_PATHS) {
+            foreach kind {min max} {
+                puts "FIFO_PREVIEW $label $kind"
+                report_checks -from [get_pins $starts] -to [get_pins $ends] \
+                    -path_delay $kind -group_path_count 128 -endpoint_path_count 1 \
+                    -format full -digits 6 -no_line_splits
+            }
+        }
     }
     exit
 }

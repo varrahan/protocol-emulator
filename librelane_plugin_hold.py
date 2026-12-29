@@ -7,13 +7,14 @@ from librelane.steps import Step
 from librelane.steps.openroad import DetailedRouting, FillInsertion, OpenROADStep, RCX
 
 from scripts.balance_hold import write_balance
-from scripts.check_clocks import at_corner
+from scripts.check_clocks import at_corner, fifo_paths, fifo_pin_list
 from scripts.clock_groups import write_regroup
-from scripts.clock_trim import write_plan
+from scripts.active_clock import verify_compact, verify_connectivity, write_compact
+from scripts.clock_trim import read_tree, verify, verify_signal_sizes, write_plan
 from scripts.fast_hold import freeze_clocks, write_fast
 from scripts.hold_eco import clock_route, write_patches
 from scripts.hold_recovery import write_locks, write_recovery
-from scripts.margin_hold import screen
+from scripts.margin_hold import RESERVE, screen
 from scripts.select_holds import select
 from scripts.tie_groups import freed_sites, write_groups
 
@@ -74,8 +75,16 @@ class TrimClocks(OpenROADStep):
     def run(self, state_in, **kwargs):
         self.prepare_plan(state_in[DesignFormat.NETLIST], self.step_dir)
         views, metrics = super().run(state_in, **kwargs)
-        check_launch(Path(state_in[DesignFormat.NETLIST]).read_text(),
-                     Path(views[DesignFormat.NETLIST]).read_text())
+        if self.id == "Project.TrimClocks":
+            verify(read_tree(Path(state_in[DesignFormat.NETLIST]).read_text()),
+                   read_tree(Path(views[DesignFormat.NETLIST]).read_text()))
+            verify_signal_sizes(Path(state_in[DesignFormat.NETLIST]).read_text(),
+                                Path(views[DesignFormat.NETLIST]).read_text())
+        if self.id == "Project.CompactCore":
+            original = Path(state_in[DesignFormat.NETLIST]).read_text()
+            edited = Path(views[DesignFormat.NETLIST]).read_text()
+            verify_compact(read_tree(original), read_tree(edited))
+            verify_connectivity(original, edited)
         if clock_route(state_in[DesignFormat.DEF]) != clock_route(views[DesignFormat.DEF]):
             raise ValueError("Primary route changed while trimming clock drivers")
         return views, metrics
@@ -88,6 +97,22 @@ class TrimClocks(OpenROADStep):
 class RouteClocks(RoutePruned):
     id = "Project.RouteClocks"
     name = "Route Trimmed Clock Nets"
+
+
+@Step.factory.register()
+class CompactCore(TrimClocks):
+    id = "Project.CompactCore"
+    name = "Shorten Active Clock Paths"
+    prepare_plan = staticmethod(write_compact)
+
+    def get_script_path(self):
+        return str(Path(__file__).resolve().parent / "scripts" / "active_clock.tcl")
+
+
+@Step.factory.register()
+class RouteCore(RoutePruned):
+    id = "Project.RouteCore"
+    name = "Route Active Clock Paths"
 
 
 @Step.factory.register()
@@ -151,13 +176,16 @@ class MarginHold(OpenROADStep):
     inputs = PruneHold.inputs
 
     def run(self, state_in, **kwargs):
-        fast, = [c for c in self.config["STA_CORNERS"] if "_fast_" in c]
+        views = {}
         sram, = self.config["MACROS"].values()
+        for corner in RESERVE:
+            view, = [c for c in self.config["STA_CORNERS"] if f"_{corner}_" in c]
+            views[corner] = at_corner(self.config["CELL_LIBS"], view), at_corner(sram.lib, view)
         spef, = state_in[DesignFormat.SPEF].values()
         lef, = self.config["CELL_LEFS"]
-        screen(Path(self.step_dir), Path(state_in[DesignFormat.NETLIST]),
-               Path(state_in[DesignFormat.DEF]), Path(lef), spef,
-               at_corner(self.config["CELL_LIBS"], fast), at_corner(sram.lib, fast))
+        nl = Path(state_in[DesignFormat.NETLIST])
+        screen(Path(self.step_dir), nl, Path(state_in[DesignFormat.DEF]), Path(lef),
+               spef, views, fifo_pin_list(fifo_paths(read_tree(nl.read_text()))))
         return super().run(state_in, **kwargs)
 
     def get_script_path(self):

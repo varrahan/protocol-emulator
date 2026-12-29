@@ -1,0 +1,4 @@
+protocol i2c_target {
+    clock 60MHz;
+    use i2c.target(address=0x50, initial=0x0042abcd);
+}

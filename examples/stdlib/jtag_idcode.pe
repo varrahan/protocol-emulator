@@ -1,0 +1,4 @@
+protocol jtag_idcode {
+    clock 60MHz;
+    use jtag.idcode(rate=1MHz);
+}

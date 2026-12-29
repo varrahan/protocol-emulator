@@ -121,6 +121,16 @@ def test_inline_timing_and_rx():
 
 
 INVALID_PROFILES = [
+    ("i2c.read(length=5)", "length"),
+    ("i2c.read(register=256)", "register"),
+    ("i2c.read(rate=200kHz)", "100 or 400"),
+    ("i2c.target(address=128)", "7-bit"),
+    ("i2c.target(initial=0x100000000)", "four bytes"),
+    ("can.tx(id=0x800)", "11-bit"),
+    ("can.tx(data=256,length=1)", "fitting length"),
+    ("can.tx(length=9)", "0..8"),
+    ("can.tx(rate=700kHz)", "whole clocks"),
+    ("jtag.idcode(rate=7MHz)", "half period"),
     ("bad.name()", "unknown library profile"),
     ("uart.tx(baud=0)", "positive"),
     ("uart.tx(baud=10)", "clocks per bit"),

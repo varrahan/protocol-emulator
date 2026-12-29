@@ -93,6 +93,35 @@ foreach {name root} [filelist launch_taps.txt] {
     $input connect $target
     puts "Connected SNI launch inverter $name to $root"
 }
+# Legalize only the stronger repeaters. All other instances retain their
+# coordinates, including both endpoints of the protected primary route.
+set sized {}
+foreach {name type old new} [filelist drive.txt] {
+    set cell [$block findInst $name]
+    if {$cell eq "NULL" || [[$cell getMaster] getName] ne "sg13cmos5l_buf_$old" ||
+        [$cell getPlacementStatus] ne "PLACED" || $type ni {SIGNAL CLOCK} ||
+        $new ni {2 4 8} || $new <= $old} {error "Unexpected drive edit at $name"}
+    foreach port {A X} {
+        set net [[$cell findITerm $port] getNet]
+        if {[$net getSigType] ne $type || [llength [$net getBTerms]] ||
+            [$net getWireType] eq "FIXED"} {error "Protected route at $name/$port"}
+        if {[$net getWire] ne "NULL"} {odb::dbWire_destroy [$net getWire]}
+    }
+    $cell swapMaster [[ord::get_db] findMaster sg13cmos5l_buf_$new]
+    if {[[$cell getMaster] getName] ne "sg13cmos5l_buf_$new"} {error "Failed drive edit $name"}
+    lappend sized $name
+}
+if {[llength $sized]} {
+    set fixed {}
+    foreach cell [$block getInsts] {
+        if {[$cell getPlacementStatus] eq "PLACED" && [$cell getName] ni $sized} {
+            $cell setPlacementStatus FIRM
+            lappend fixed $cell
+        }
+    }
+    detailed_placement -incremental
+    foreach cell $fixed {$cell setPlacementStatus PLACED}
+}
 global_route -end_incremental -allow_congestion
 check_placement -verbose
 write_views

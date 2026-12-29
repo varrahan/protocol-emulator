@@ -1,0 +1,4 @@
+protocol i2c_read {
+    clock 60MHz;
+    use i2c.read(address=0x50, register=1, length=1, rate=400kHz);
+}

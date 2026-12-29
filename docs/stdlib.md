@@ -51,6 +51,10 @@ are available to the host through the [channel FIFOs](../tools/host.py).
 | [`spi.responder(base=0xa0, replies=0x3ca5c35a, default=0xff, timeout=1ms)`](../examples/stdlib/spi_responder.pe) | Mode 0 target. Four aligned consecutive commands select packed reply bytes, high byte first. |
 | [`spi.accumulator(timeout=1ms)`](../examples/stdlib/spi_accumulator.pe) | Mode 0 target. Add the command to a persistent byte modulo 256 and return the new sum. |
 | [`i2c.write(address=0x50, rate=400kHz)`](../examples/stdlib/i2c_400k.pe) | Single controller, one byte per START. RX is 0 for both ACKs or 1 for an address or data NACK. |
+| [`i2c.read(address=0x50, register=1, length=1, rate=400kHz, timeout=1ms)`](../examples/stdlib/i2c_read.pe) | Set register pointer, repeated START, read 1–4 bytes. RX status precedes successful data. |
+| [`i2c.target(address=0x50, initial=0x00420000)`](../examples/stdlib/i2c_target.pe) | Four writable registers, pointer write, sequential read and wraparound. |
+| [`can.tx(id=0x123, length=0, data=0, rate=500kHz)`](../examples/stdlib/can_tx.pe) | Classical base data frame, arbitration and ACK. |
+| [`jtag.idcode(rate=1MHz)`](../examples/stdlib/jtag_idcode.pe) | Reset TAP and scan the 32-bit ID into RX. |
 
 UART rounds the bit time to the nearest clock, with ties to even. It needs
 4..65,536 clocks per bit. Above 8,192 clocks it uses timed rows. SPI uses
@@ -62,7 +66,8 @@ deselect after a timeout. Deadlines fit in 1..65,535 clocks.
 
 I²C assumes a 60 MHz clock, pull-ups on P0 SCL and P1 SDA, a 7-bit address
 and a rate of 100 or 400 kHz. The driver waits for clock stretching and
-bus-free time. It supports writes only, with no arbitration or timeout.
+bus-free time. Only `i2c.write` omits the timeout. See [peripherals](peripherals.md)
+for the new profiles, wiring, single-controller assumptions and tests.
 
 ## USB and Ethernet
 

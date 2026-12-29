@@ -1,0 +1,92 @@
+// Single controller, P0=SCL and P1=SDA, both pulled up. Read register 1
+// from address 0x50. Publish exactly one byte on RX or the peer's TX.
+// 42 = expected ID, E1 = NACK, E2 = deadline, E3 = unexpected ID.
+protocol Sensor {
+    clock 60MHz;
+
+    subtree stop sequence {
+        action "nop when=after:3 pins=--0-";
+        action "nop when=after:81 pins=---z";
+        wait "pins:---1";
+        action "nop when=after:66 pins=--zz";
+        action "wait_level pin=P1 level=1 clocks=84";
+    }
+
+    // With SDA released, clock out up to nine stuck bits. Never drive
+    // SCL high. The enclosing WATCH also bounds a permanently low clock.
+    subtree clear_pulse sequence {
+        action "nop pins=--z0";
+        action "nop when=after:84 pins=---z";
+        wait "pins:---1";
+        wait "after:66";
+        condition "pins:--1-";
+    }
+    subtree acquire sequence {
+        wait "pins:---1";
+        fallback {
+            condition "pins:--1-";
+            sequence {
+                retry 9 tick clear_pulse;
+                action "nop pins=---0";
+                tick stop;
+            }
+        }
+        action "wait_level pin=P1 level=1 clocks=84";
+        action "nop when=pins:--11 pins=--0z";
+        action "nop when=after:66 pins=---0";
+    }
+    subtree send sequence {
+        action "transfer source=stretch clock=P0 mode=1 first=84 second=64 tx=P1 open_drain=1";
+        action "nop when=after:3 pins=--z-";
+        action "transfer source=stretch clock=P0 mode=1 first=80 second=64 rx=P1 bits=1";
+        condition "byte:1:0";
+    }
+    subtree read sequence {
+        action "load 0xa0";
+        tick send;
+        action "load 1";
+        tick send;
+
+        // Repeated START, then the same 7-bit address with read bit set.
+        action "nop when=after:84 pins=---z";
+        wait "pins:--11";
+        action "nop when=after:66 pins=--0-";
+        action "load 0xa1 when=after:66 pins=---0";
+        tick send;
+        action "transfer source=stretch clock=P0 mode=1 first=84 second=64 rx=P1";
+        // Leave SDA released on the ninth clock to NACK the last byte.
+        action "transfer source=stretch clock=P0 mode=1 first=84 second=64 bits=1";
+        tick stop;
+        fallback {
+            condition "byte:0x42";
+            action "read_packet address=2046";
+        }
+    }
+
+    subtree attempt sequence {
+        fallback {
+            timeout 180us sequence {
+                tick acquire;
+                fallback {
+                    tick read;
+                    sequence {
+                        tick stop;
+                        action "read_packet address=2044";
+                    }
+                }
+            }
+            action "read_packet address=2045";
+        }
+        condition "byte:0x42";
+    }
+
+    tree sequence {
+        wait "space";
+        action "store_packet address=2044 data=e1e2e300";
+        fallback {
+            retry 2 tick attempt;
+            action "nop pins=zzzz";
+        }
+        action "push";
+    }
+}

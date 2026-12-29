@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Timing repairs on the routed 6 x 4 placement. All distances are in DEF units."""
+from collections import Counter
 from pathlib import Path
 import re
 
@@ -110,16 +111,21 @@ def verify_buffers(expected, actual, targets, prefix):
                 or pins["X"] in used or pins["X"] in buffers):
             raise ValueError(f"Unexpected hold buffer {name}")
         buffers[pins["X"]] = name
-    for reg, port in targets:
+    for (reg, port), count in Counter(targets).items():
         if reg not in actual or port not in actual[reg][1]:
             raise ValueError(f"Missing capture {reg}/{port}")
         dest = actual[reg][1][port]
-        if dest not in buffers:
-            raise ValueError(f"Missing local buffer at {reg}/{port}")
-        name = buffers.pop(dest)
         data = expected[reg][1]
-        expected[name] = ("buf_1", {"A": data[port], "X": dest})
-        data[port] = dest
+        source, data[port] = data[port], dest
+        for _ in range(count):
+            if dest not in buffers:
+                raise ValueError(f"Missing local buffer at {reg}/{port}")
+            name = buffers.pop(dest)
+            upstream = actual[name][1]["A"]
+            expected[name] = ("buf_1", {"A": upstream, "X": dest})
+            dest = upstream
+        if dest != source:
+            raise ValueError(f"Changed source at {reg}/{port}")
     if actual != expected:
         bad = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
         raise ValueError(f"Unexpected changes after hold recovery at {bad[:5]}")

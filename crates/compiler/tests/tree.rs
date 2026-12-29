@@ -106,6 +106,28 @@ fn tree_size_counts_expansions_terminals_and_scratch() {
 }
 
 #[test]
+fn retry_short_circuits_and_accounts_for_expansion() {
+    let a = protocol(r#"tree retry 2 timeout 1us wait "peer";"#);
+    let b = protocol(r#"tree fallback { timeout 1us wait "peer"; timeout 1us wait "peer"; }"#);
+    let compiled = compile_source(&a, true).unwrap();
+    assert_eq!(
+        compiled.program.words,
+        compile_source(&b, false).unwrap().program.words
+    );
+    assert_eq!(compiled.report.rows, 8);
+    for (body, error) in [
+        (r#"tree retry 0 wait "peer";"#, "1..255"),
+        (r#"tree retry 256 wait "peer";"#, "0..255"),
+        (r#"tree retry 255 retry 255 wait "peer";"#, "256 rows"),
+    ] {
+        assert!(compile_source(&protocol(body), true)
+            .unwrap_err()
+            .message
+            .contains(error));
+    }
+}
+
+#[test]
 fn invalid_tree_nodes_are_diagnosed() {
     for (body, message) in [
         ("tree sequence {}", "empty sequence"),

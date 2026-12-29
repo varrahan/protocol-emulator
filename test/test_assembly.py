@@ -108,7 +108,10 @@ def test_golden_inventory():
     files = {p.stem for p in GOLDEN.glob("*.bin")}
     assert len(PROGRAMS) == len(files) == 23
     assert files == set(PROGRAMS)
-    assert {p.stem for p in (ROOT / "examples/stdlib").glob("*.pe")} == files | {"raw_rx", "raw_tx"}
+    # The original 23 binaries stay immutable. Later profiles have independent
+    # wire tests and CLI round trips instead of regenerated reference images.
+    additional = {"raw_rx", "raw_tx", "can_tx", "jtag_idcode", "i2c_read", "i2c_target"}
+    assert {p.stem for p in (ROOT / "examples/stdlib").glob("*.pe")} == files | additional
     for line in (GOLDEN / "SHA256SUMS").read_text().splitlines():
         checksum, filename = line.split()
         image = (GOLDEN / filename).read_bytes()

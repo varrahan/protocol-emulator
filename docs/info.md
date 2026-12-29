@@ -4,6 +4,8 @@ The chip runs two programmable serial interfaces. Each channel owns four bidirec
 
 On each clock a channel can test a programmable pin abort and deadline in parallel with a normal rule. A pin abort takes priority over timeout, followed by the ordinary rule. Either event releases the channel pins and branches to its handler. A normal match can drive pins, shift bits, store or compare a byte, add or XOR data, and select a new rule. The clock target is 60 MHz. Serial rates depend on the program.
 
+Revision 6 pauses the shared clock on stable, self-looping pin and TX waits when both channels can sleep. Host requests, pins used in a rule or WATCH guard, and any extra pins selected by the host wake the clock. Each channel has a four-bit extra mask that defaults to zero. After loading, select the stopped channel, send command 0 with data 4 plus the low two bits, then data 8 plus the high two bits. Command 0 with data 2 reads the mask.
+
 Revision 5 can route either channel's RX FIFO to the other channel's TX FIFO. Both directions default to off. Load both programs before enabling routing. Configure routes with both channels stopped and start them together. Each enabled route owns the source RX and destination TX, leaving the other queues available to the host.
 
 Revision 4 adds a clock-gated packet engine per channel. Programs can reserve spare SRAM bytes for complete frames, select line coding, set CRC parameters, validate before draining and respond locally. The USB button example uses low-speed signaling. Ethernet programs can work with raw digital Manchester symbols or a serial PHY.

@@ -84,6 +84,17 @@ impl<'a> Parser<'a> {
                     Kind::Fallback(children)
                 }
             }
+            "retry" => {
+                // A bounded retry is a short-circuit fallback. Share the syntax
+                // tree and let lower() account for every expanded row. This
+                // leaves the user's counter and hardware WATCH untouched.
+                let attempts = self.byte()?;
+                if attempts == 0 {
+                    return Err(site.error("retry needs 1..255 attempts"));
+                }
+                let child = self.node(names, depth + 1)?;
+                Kind::Fallback(vec![child; usize::from(attempts)])
+            }
             "timeout" => {
                 let ticks = self.duration(Some(65535), false)?;
                 Kind::Timeout(ticks, self.node(names, depth + 1)?)

@@ -1,0 +1,4 @@
+protocol can_tx {
+    clock 60MHz;
+    use can.tx(id=0x123, data=0x00ff5a, length=3, rate=500kHz);
+}

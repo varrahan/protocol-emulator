@@ -5,6 +5,9 @@
 // At an active edge the current actions commit and the SRAM samples the
 // selected successor address. The successor is evaluated during the next cycle.
 module protocol_channel (
+`ifdef USE_POWER_PINS
+    inout wire VPWR, VGND,
+`endif
     input  wire       clk, reset,
     input  wire [3:0] pins, prev,
     output wire [3:0] drive, oe,
@@ -16,7 +19,8 @@ module protocol_channel (
     output wire [7:0] rx_mail,
     output wire       rx_valid, tx_full,
     output reg        half_tx,
-    output wire       ready,
+    output wire       ready, wait_ok,
+    output wire [3:0] required,
     output reg        running, reject, mark,
     output reg  [3:0] reply
 );
@@ -48,6 +52,9 @@ module protocol_channel (
     // writes, CLEAR and reset. A stopped channel can always accept a load.
     wire loader_clk;
     sg13cmos5l_lgcp_1 loader_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || clear || append), .GCLK(loader_clk)
     );
     always @(posedge loader_clk) begin
@@ -87,6 +94,9 @@ module protocol_channel (
     // Keep the TX_EN output-enable selector in one cell on both lanes.
     // Two paths through a decomposed select can pulse OE during handoff.
     sg13cmos5l_mux2_2 sni_oe_mux (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .A0(local_oe[2]), .A1(line_oe[2]), .S(line_owner), .X(oe[2])
     );
     wire [7:0] hit = rule[63:56];
@@ -189,7 +199,7 @@ module protocol_channel (
                    12: reply = tx_used;
                    13: reply = rx_used;
                    14: reply = {equal, armed, cause};
-                   15: reply = 4'd5;  // protocol engine revision
+                   15: reply = 4'd6;  // protocol engine revision
                    default: reject = 1;
                endcase
         endcase
@@ -213,6 +223,15 @@ module protocol_channel (
     // The entire descriptor, including the nominal miss byte, is data.
     // Park PC and hold the SRAM output while a transfer is in flight.
     wire matched = control || (predicate ^ invert);
+    // During a miss to this same row neither SRAM half changes. These
+    // masks therefore remain stable until the next enabled core edge.
+    assign required = running ? (abort_mask[7:4] | abort_mask[3:0] |
+        (key == 1 ? arg[15:12] | arg[11:8] : 4'b0)) : 4'b0;
+    // Both FIFO routes are synchronous. An accepted move must complete
+    // and its new occupancy must be observed before we can pause.
+    assign wait_ok = packet_sleep && !route_pop && !route_push &&
+        (!running || ((key == 1 || key == 3) && !matched && miss == pc &&
+                      !pin_event && !counting && !measuring_armed));
     wire parked = (transfer && !finished) || (packet && !packet_done);
     wire fetch = preempt || (!parked && (matched || miss != pc));
     wire [7:0] match_addr = (aux == DISPATCH) ? (hit | (rx & imm)) : hit;
@@ -240,6 +259,9 @@ module protocol_channel (
 
     wire clk_lo;
     sg13cmos5l_lgcp_1 sram_lo_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(enable_lo), .GCLK(clk_lo)
     );
     RM_IHPSG13_1P_256x32_c2_bm_bist sram_lo (
@@ -253,6 +275,9 @@ module protocol_channel (
 
     wire clk_hi;
     sg13cmos5l_lgcp_1 sram_hi_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(enable_hi), .GCLK(clk_hi)
     );
     RM_IHPSG13_1P_256x32_c2_bm_bist sram_hi (
@@ -299,9 +324,15 @@ module protocol_channel (
     wire cancel_packet = !running || preempt;
     wire packet_enable = initialize || !packet_sleep || packet_issue;
     sg13cmos5l_lgcp_1 packet_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(packet_enable), .GCLK(packet_clk)
     );
     packet_engine stream (
+`ifdef USE_POWER_PINS
+        .VPWR(VPWR), .VGND(VGND),
+`endif
         .clk(packet_clk), .reset(initialize), .cancel(cancel_packet),
         .issue(accept_packet), .command(ram[7:4]), .option(ram[0]),
         .fields(ram[55:13]), .target(ram[63:56]), .last(last), .tx(tx),
@@ -329,6 +360,9 @@ module protocol_channel (
         (packet ? (!packet_busy || packet_done || packet_take || packet_give) :
          transfer ? transfer_action : (matched || miss != pc))));
     sg13cmos5l_lgcp_1 exec_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(exec_enable), .GCLK(exec_clk)
     );
 
@@ -337,6 +371,9 @@ module protocol_channel (
     wire timed_row = !control && key == 2;
     wire timing_enable = initialize || (running && (transfer || timed_row));
     sg13cmos5l_lgcp_1 timing_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(timing_enable), .GCLK(timing_clk)
     );
     always @(posedge timing_clk) begin
@@ -352,6 +389,9 @@ module protocol_channel (
     wire watchdog_enable = initialize ||
         (running && (counting || (watch && (|rule[47:32]))));
     sg13cmos5l_lgcp_1 watchdog_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(watchdog_enable), .GCLK(watchdog_clk)
     );
     always @(posedge watchdog_clk) begin
@@ -369,6 +409,9 @@ module protocol_channel (
     wire context_enable = initialize || (running &&
         (cancel || measuring_armed || (!packet && !busy && matched && aux >= SAVE)));
     sg13cmos5l_lgcp_1 context_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(context_enable), .GCLK(context_clk)
     );
 
@@ -422,11 +465,19 @@ module protocol_channel (
             half_tx <= 0;
     end
 
-    queue8 txq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
+    queue8 txq (
+`ifdef USE_POWER_PINS
+        .VPWR(VPWR), .VGND(VGND),
+`endif
+        .clk(clk), .control_clk(exec_clk), .clear(reset || clear),
         .push(enqueue || route_push), .pop((commit && aux == PULL) || (access_packet && packet_take)),
         .din(route_push ? route_data : {data, tx_low}),
         .front(tx_mail), .full(tx_full), .valid(tx_valid), .count(tx_used));
-    queue8 rxq (.clk(clk), .control_clk(exec_clk), .clear(reset || clear),
+    queue8 rxq (
+`ifdef USE_POWER_PINS
+        .VPWR(VPWR), .VGND(VGND),
+`endif
+        .clk(clk), .control_clk(exec_clk), .clear(reset || clear),
         .push((commit && aux == PUSH) || (access_packet && packet_give)),
         .pop(pop), .din(packet_give ? packet_data : next_rx),
         .front(rx_mail), .full(rx_full), .valid(rx_valid), .count(rx_used));
@@ -558,6 +609,9 @@ endmodule
 // here as 2 or 4 to reproduce the split arrays and their clock trees.
 // `define FIFO_BANKS 2
 module queue8 (
+`ifdef USE_POWER_PINS
+    inout wire VPWR, VGND,
+`endif
     input wire clk, control_clk, clear, push, pop,
     input wire [7:0] din,
     output reg [7:0] front,
@@ -575,6 +629,9 @@ module queue8 (
     reg [7:0] data[0:7];
     wire store_clk;
     sg13cmos5l_lgcp_1 store_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(store), .GCLK(store_clk)
     );
     always @(posedge store_clk)
@@ -592,6 +649,9 @@ module queue8 (
         for (g = 0; g < BANKS; g = g + 1) begin : bank
             wire write_clk;
             sg13cmos5l_lgcp_1 store_gate (
+`ifdef USE_POWER_PINS
+                .VDD(VPWR), .VSS(VGND),
+`endif
                 .CLK(clk), .GATE(store && wr[2 -: BANK_BITS] == g[BANK_BITS-1:0]),
                 .GCLK(write_clk)
             );
@@ -605,7 +665,6 @@ module queue8 (
         end
     endgenerate
 `endif
-
     always @(posedge control_clk) begin
         if (clear) begin
             wr <= 0;

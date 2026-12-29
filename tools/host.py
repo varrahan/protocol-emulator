@@ -74,6 +74,28 @@ class Emulator:
     def revision(self):
         return self.command(7, 15)
 
+    def _select_wake(self, channel):
+        if channel not in (0, 1):
+            raise ValueError("Channel must be 0 or 1")
+        if self.revision() < 6:
+            raise RuntimeError("Wake masks need protocol engine revision 6")
+        self.status(channel)
+
+    def wake_mask(self, channel):
+        """Read extra wake pins, excluding automatic rule and WATCH inputs."""
+        self._select_wake(channel)
+        return self.command(0, 2)
+
+    def set_wake_mask(self, channel, mask):
+        """After loading, enable extra local P3..P0 wake pins on a stopped lane."""
+        if not isinstance(mask, int) or not 0 <= mask <= 15:
+            raise ValueError("Expected a four-bit wake mask")
+        self._select_wake(channel)
+        self.command(0, 4 | (mask & 3))
+        self.command(0, 8 | (mask >> 2))
+        if self.command(0, 2) != mask:
+            raise RuntimeError("Wake mask readback mismatch")
+
     def fifo_routes(self):
         """Bit i routes RX on channel i to TX on the other channel."""
         if self.revision() < 5:

@@ -42,10 +42,10 @@ def plan(layout):
     locations = {}
     registers = set()
     for name, kind, x, y in re.findall(
-            r"^    - (\S+) sg13cmos5l_(tiehi|dfrbpq_1) .*?\+ PLACED \( (\d+) (\d+) \) (?:N|FS) ;",
+            r"^    - (\S+) sg13cmos5l_(tiehi|dfrbpq_[12]) .*?\+ PLACED \( (\d+) (\d+) \) (?:N|FS) ;",
             text, re.M):
         locations[name] = int(x), int(y)
-        if kind == "dfrbpq_1":
+        if kind.startswith("dfrbpq_"):
             registers.add(name)
     # Exact two-pin nets only. Exclude SRAM BIST inputs, ports, and tie lows.
     resets = {}
@@ -101,7 +101,7 @@ def check_spacers(layout, final):
 def connections(text):
     ties = dict(re.findall(r"^ sg13cmos5l_tiehi (\S+)\s+\(\.L_HI\((\S+)\)\);", text, re.M))
     flops = {}
-    for name, body in re.findall(r"^ sg13cmos5l_dfrbpq_1 (\S+) \(([^;]+)\);", text, re.M):
+    for name, body in re.findall(r"^ sg13cmos5l_dfrbpq_[12] (\S+) \(([^;]+)\);", text, re.M):
         reset, = re.findall(r"\.RESET_B\((\S+?)\)", body)
         flops[name] = reset
     return ties, flops

@@ -165,7 +165,9 @@ async def host_driver_spi_loopback(dut):
     @bridge
     def transact():
         h = Emulator(lambda x: port.__setitem__(0, x), lambda: port[1], delay)
-        assert h.revision() == 5
+        assert h.revision() == 6
+        h.set_wake_mask(1, 9)
+        assert h.wake_mask(1) == 9 and h.wake_mask(0) == 0
         h.load(0, library_example("spi_mode0").image())
         assert h.event_status(0) == (0, False, False)
         assert h.receive(0) is None
@@ -186,6 +188,82 @@ async def host_driver_spi_loopback(dut):
 
     await transact()
     assert b.oe == 0
+
+
+@cocotb.test()
+async def wake_masks(dut):
+    """Mask readback, rejection, reset and one-cycle wakes on either lane."""
+    b = Board(dut)
+    await b.reset()
+    for lane in range(2):
+        await b.load(lane, ["nop when=pins:---1:---0 pins=--1-",
+                            "nop when=pins:1---:0--- pins=-1--", "nop when=tx hit=2"])
+        for mask in range(16):
+            await b.command(0, 4 | (mask & 3))
+            await b.command(0, 8 | (mask >> 2))
+            assert await b.command(0, 2) == mask
+        await b.command(0, 4 | (lane + 1))
+        await b.command(0, 8)
+    await b.command(1, 3)
+    for lane in range(2):
+        await b.command(0, lane)
+        await b.command(0, 7, reject=True)
+        await b.command(0, 11, reject=True)
+        assert await b.command(0, 2) == lane + 1
+    # P3 was masked on both lanes. Its old rise must not look like a
+    # new edge to the second row. P0 is mandatory even on lane 1.
+    dut.uio_in.value = 0x88
+    await b.cycles(20)
+    dut.uio_in.value = 0x99
+    await b.cycles()
+    dut.uio_in.value = 0x88
+    await b.cycles(2)
+    assert b.out == b.oe == 0x22
+    await b.cycles(16)
+    assert b.out == b.oe == 0x22
+    dut.uio_in.value = 0
+    await b.cycles(12)
+    dut.uio_in.value = 0x88
+    await b.cycles(3)
+    assert b.out == b.oe == 0x66
+    await b.command(1, 2)
+    assert await b.command(0, 2) == 2
+    await b.command(1, 0)
+    assert await b.command(0, 2) == 0
+    await b.command(0, 0)
+    assert await b.command(0, 2) == 1
+    dut.ena.value = 0
+    dut.ui_in.value = b.req = 0
+    await b.cycles(3)
+    dut.ena.value = 1
+    await b.cycles(3)
+    assert await b.command(0, 2) == 0
+
+
+@cocotb.test()
+async def wake_previous_and_abort(dut):
+    """A previous-only test and a WATCH can depend on different pins."""
+    b = Board(dut)
+    await b.reset()
+    await b.load(0, ["watch abort=1---:0--- on_abort=handler",
+                     "nop when=pins:----:---1 pins=--1-",
+                     "nop when=tx hit=2", "handler: nop pins=-1-- hit=2"])
+    await b.command(1, 1)
+    await b.cycles(32)
+    dut.uio_in.value = 1
+    await b.cycles(3)
+    assert b.oe == 0
+    await b.cycles()
+    assert b.out == b.oe == 2
+    await b.cycles(16)
+    dut.uio_in.value = 9
+    await b.cycles()
+    dut.uio_in.value = 1
+    await b.cycles(2)
+    assert b.oe == 0
+    await b.cycles()
+    assert b.out == b.oe == 4
+    assert await b.command(7, 14) & 3 == 1
 
 
 @cocotb.test()

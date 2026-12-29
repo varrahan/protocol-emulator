@@ -1,0 +1,19 @@
+corner,group,endpoints,worst_pin,setup_ns
+nom_fast_1p32V_m40C,rise-rise core and other ports,2298,uio_out[7],8.979079
+nom_fast_1p32V_m40C,rise-rise shared ports,8,uio_out[5],8.772551
+nom_fast_1p32V_m40C,rise-fall SNI,4,_32079_/D,3.394471
+nom_fast_1p32V_m40C,fall-rise shared ports,8,uio_out[2],3.065616
+nom_fast_1p32V_m40C,fall-rise interface,2,_32055_/D,6.192191
+nom_fast_1p32V_m40C,fall-fall SNI,4,_32418_/D,15.718909
+nom_slow_1p08V_125C,rise-rise core and other ports,2298,lane0.exec_gate/GATE,2.584423
+nom_slow_1p08V_125C,rise-rise shared ports,8,uio_out[5],2.741068
+nom_slow_1p08V_125C,rise-fall SNI,4,_32417_/D,0.768551
+nom_slow_1p08V_125C,fall-rise shared ports,8,uio_out[2],0.861458
+nom_slow_1p08V_125C,fall-rise interface,2,_32055_/D,3.613122
+nom_slow_1p08V_125C,fall-fall SNI,4,_32418_/D,14.737268
+nom_typ_1p20V_25C,rise-rise core and other ports,2298,uio_out[7],6.842980
+nom_typ_1p20V_25C,rise-rise shared ports,8,uio_out[5],6.561677
+nom_typ_1p20V_25C,rise-fall SNI,4,_32079_/D,2.634312
+nom_typ_1p20V_25C,fall-rise shared ports,8,uio_out[2],2.261321
+nom_typ_1p20V_25C,fall-rise interface,2,_32055_/D,5.247441
+nom_typ_1p20V_25C,fall-fall SNI,4,_32418_/D,15.369898

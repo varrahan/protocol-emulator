@@ -24,6 +24,12 @@ ifneq ($(GATES),yes)
 VERILOG_SOURCES += $(CURDIR)/sram_model/RM_IHPSG13_1P_256x64_c2_bm_bist.v
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(CURDIR)/clock_gate.v $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+ifeq ($(CHECK_SLEEP),1)
+COMPILE_ARGS += -DCHECK_SLEEP
+VERILOG_SOURCES += $(SIM_BUILD)/reference.v
+$(SIM_BUILD)/reference.v: $(SRC_DIR)/project.v reference.py | $(SIM_BUILD)
+	python3 reference.py $< $@
+endif
 
 else
 
@@ -45,7 +51,8 @@ VERILOG_SOURCES += $(STD_CELLS)
 endif
 
 # this gets copied in by the GDS action workflow
-VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
+GATE_NETLIST ?= $(CURDIR)/gate_level_netlist.v
+VERILOG_SOURCES += $(GATE_NETLIST)
 
 endif
 
@@ -57,7 +64,7 @@ VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,packet_checks,field_checks,route_checks
+COCOTB_TEST_MODULES = test,packet_checks,field_checks,route_checks,peripheral_checks
 ifneq ($(GATES),yes)
 COCOTB_TEST_MODULES := $(COCOTB_TEST_MODULES),power_checks,simulator_checks
 endif

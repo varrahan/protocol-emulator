@@ -1,6 +1,15 @@
 # Protocol Emulator
 
-Two programmable serial interfaces for the
+**[Interactive trace lab](docs/protocol-lab.html)** ·
+[Two-minute walkthrough with captions](docs/protocol-lab.mp4) ·
+[Reproduce the experiments](docs/lab.md)
+
+Download the HTML file and open it in a browser. In the I²C experiment,
+leave **First NACK** selected and toggle **Attempts** between one and two.
+The output changes from `0xE1` to `0x42`. Select **Output** to inspect the
+single frame. Run `make lab` for live edits to the sensor program.
+
+Two programmable channels for the
 [Jane Street × Tiny Tapeout challenge](https://tinytapeout.com/competitions/jane-street-tt-protocol-emulator/).
 Each channel can run a match-action rule per clock or hold a transfer descriptor in its private
 pair of 256 × 32 SRAM banks. Each also has four byte registers, an ALU, eight-byte TX
@@ -14,13 +23,25 @@ change timing, pin roles or message handling. The chip starts empty after reset.
 [Simulator and debugger](docs/simulator.md) ·
 [Programs](examples/stdlib) · [Tests](test/README.md) · [Physical design](docs/physical.md) · [SRAM power audit](docs/sram-power-audit.md)
 
+The [sensor demonstration](docs/peripherals.md) reads a register, validates the
+response and recovers from a stuck I²C bus without host commands. Its 193-row
+[behavior tree](examples/sensor.pe) sends one result through the internal FIFO
+route. A four-row SPI program or a ten-row [custom single-wire transmitter](examples/status_wire.asm)
+reports the result. Both run on the same Revision 6 netlist.
+
+Revision 6 pauses the core during stable pin and TX waits. The active rule
+and WATCH guard select their own wake pins. The host can enable extra pins
+with [per-channel wake masks](docs/architecture.md#shared-and-interface-clock-gates).
+The [6 × 4 layout](docs/revision6-setup.md) passes routed timing, clock
+and FIFO checks at 60 MHz with a 50% duty cycle. The [power comparison](docs/revision6-active.md)
+uses the layout before the output driver repair.
+
 The revision 5 hardware combines two FIFO routes with falling-edge Ethernet
 SNI transmit registers. The Rust compiler lowers behavior trees to existing
 match-action instructions. For a bounded transaction, start with the
 [I²C write](examples/i2c_tree.pe) and its [recovery paths](docs/behavior-trees.md).
 The [6 × 4 routing results](docs/revision5-margin.md) and [8 × 4 Ethernet
-results](docs/sni-gds.md) describe separate earlier builds. The combined
-design needs fresh physical verification.
+results](docs/sni-gds.md) describe separate earlier builds.
 
 ## Write a protocol
 
@@ -54,7 +75,7 @@ target/release/pec compile examples/buffer_check.pe --report --no-opt
 ## Verify and benchmark the toolchain
 
 The Rust compiler and assembler run without Python. Use `make check-golden`
-to rebuild the library and verify all 23 images against the checksums in
+to rebuild the library and verify the 23 original images against the checksums in
 [test/golden](test/golden). The [toolchain tests](test/README.md#rust-compiler)
 also compare the bytes directly, with optimization enabled and disabled.
 The RTL tests load the new binaries through the chip's host interface.
@@ -197,11 +218,11 @@ Program loads and instruction fetches clock both SRAM banks on the
 selected channel. A packet byte clocks only the bank that contains it.
 Both banks hold a waiting row with their clocks stopped. Integrated
 clock gates keep the loader, FIFO storage and inactive control registers quiet.
-When both channels stop, a shared gate also pauses the SRAM clocks,
-pin history and reply registers. The host and pin synchronizers stay
-live, so the next command uses the same acknowledgment timing. While a
-channel runs, a second gate clocks the 17 interface registers only on
-reset, a host request or a change in the synchronized pins.
+When both channels stop or settle into eligible waits, the shared gate
+pauses the core. The host and pin synchronizers stay live, so the next
+command uses the same acknowledgment timing. On an enabled core edge,
+a second gate clocks the 25 interface registers only on reset, a host
+request or a change in the synchronized pins.
 Clock tree synthesis starts with ×2 buffers and a primary driver
 resized to ×8. Each lane clocks descriptor, byte, result and symbol
 registers separately. Turnaround, USB SE0 timing and the Ethernet gap
@@ -305,6 +326,10 @@ and uio[4..7] on channel 1. Each image can run on either channel.
 | `spi_responder` | 14 | Mode 0 target. A0..A3 select 3C, A5, C3, 5A. Other commands return FF |
 | `spi_accumulator` | 8 | Mode 0 target. Adds each command byte into R0 and returns the new sum modulo 256 |
 | `i2c_100k`, `i2c_400k` | 16 each | Open-drain controller, single write to 7-bit address 0x50. P0 SCL and P1 SDA require pull-ups |
+| `sensor`, `status_wire` | 193, 10 | Bounded ID check, bus clear and retry, optional single-wire result on channel 1 |
+| `i2c_read`, `i2c_target` | 50, 66 | Register read with repeated START and four-byte writable target |
+| `can_tx` | 79 | 500 kbit/s base frame, live arbitration and ACK sampling |
+| `jtag_idcode` | 89 | 1 MHz TAP reset and IDCODE scan |
 | `pulse_meter` | 7 | Capture a high pulse on P0, ignore pulses shorter than three clocks, return a 16-bit width low byte first |
 | `pulse_tx` | 3 | Emit a byte on P0 in 75-clock periods, 21 or 42 clocks high, MSB first |
 
@@ -312,7 +337,7 @@ UART RX checks that the start bit is still low at its midpoint. A false
 start returns to idle. A low stop bit halts the receiver without queuing
 the byte.
 
-The two I²C library examples wait through clock stretching and publish 0 for success or
+The two I²C write examples wait through clock stretching and publish 0 for success or
 1 for NACK. After STOP, the program counts consecutive high SDA samples
 before the next write so the pull-up delay does not consume bus-free time.
 The examples assume a single controller and omit reads, arbitration and
@@ -377,7 +402,7 @@ For the full flow, allow about 10 GB of free space for the tools and physical bu
 ```sh
 make setup-asic     # Includes make setup, precheck tools, PDK and LibreLane
 make verify         # Run checks, harden, run precheck and simulate the gate netlist
-make power          # Profile 17 gate-level workloads at all three corners
+make power          # Profile 20 gate-level workloads at all three corners
 ```
 
 The setup is project-local. [setup.sh](scripts/setup.sh) pins the support tools,
@@ -394,13 +419,22 @@ When updating the flow, compare the versions with the
 | `make test` | RTL results in `test/results.xml` and waveform in `test/tb.fst` |
 | `make test-bridge` | FIFO routing tests and four UART rates in `test/output/bridge.xml` |
 | `make test-packet-gates` | Yosys proof of packet write enables and the receive phase invariant |
+| `make test-formal` | SAT checks of queue order, deadline handling, wake masks, routing and packet validation with six negative controls |
+| `make test-sleep` | Full RTL regression against an always-clocked reference for the shared gate |
+| `make test-archive ARCHIVE=path/to/evidence.zip` | Compare RTL hashes and exercise the saved functional gate netlist |
 | `make harden` | LibreLane reports in `runs/wokwi/` and local artifacts in `tt_submission/` |
+| `make check-layout RUN=runs/wokwi` | Check physical reports, replay setup by clock edge and verify hold, clock enables and FIFO margins |
+| `make setup-report` | [Extracted setup by clock edge](docs/revision6-setup.md), including both launches at shared Ethernet outputs |
 | `make hold-report` | [Trace hold repairs](docs/hold-repair.md) to the tightest path through each delay cell in `test/output/holds/hold_cells.csv` |
 | `make precheck` | Checks the existing GDS and writes `tt/precheck/reports/results.md` |
 | `make test-gl` | Repeats the tests with the existing IHP gate netlist and cell models |
-| `make power` | Stock OpenSTA estimates from clean VCDs for 17 workloads at three corners in `test/output/power/power.csv` |
+| `make power` | Stock OpenSTA estimates from clean VCDs for 20 workloads at three corners in `test/output/power/power.csv` |
 | `make power-audit CONTROL=path/to/old/run` | [Paired SRAM power audit](docs/sram-power-audit.md) using both routed netlists and measured accesses |
 
+The [Revision 6 timing audit](docs/revision6-setup.md) shows how the
+checker applies the historical full-cycle floors to same-edge paths
+and the initial Revision 6 floors to opposite-edge Ethernet paths.
+Shared pins must pass both. Hold and FIFO requirements are unchanged.
 Rebuild after changing the design before running the last two commands.
 The build records the current Git HEAD. Use a clean committed revision for
 a submission build. Local commands do not publish or submit the project.

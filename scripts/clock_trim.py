@@ -15,6 +15,44 @@ BYPASS_STAGES = {"PIN": (5,), "core_gate": (5, 10),
 COMPACT_TAPS = {"lane0.sram_lo_gate", "lane0.sram_hi_gate", "lane0.rxq.store_gate",
                 "lane0.txq.store_gate", "lane0.loader_gate", "lane0.exec_gate", "interface_gate"}
 
+# On the extracted 6 x 4 wait-tree placement the slow setup paths into
+# the falling-edge SNI flops start at the loader and packet configuration.
+# Advance those launches along with the output tap. Leave the pin clock
+# and the primary x8 driver intact. These are final drive strengths.
+WAIT_CLOCK = {
+    "clkbuf_1_0__f_clk": 4, "clkbuf_0_core_clk": 4,
+    "clkbuf_1_0_0_core_clk": 4, "clkbuf_1_0_1_core_clk": 4,
+    "delaybuf_86_clk": 8, "delaybuf_89_clk": 8, "clkbuf_leaf_4_core_clk": 8,
+    "clkbuf_1_1_1_core_clk": 8, "clkbuf_leaf_3_core_clk": 4,
+    "clkbuf_4_14_0_lane0.loader_clk": 4, "clkbuf_4_7__f_lane0.stream.setup_clk": 2,
+}
+# Only data repeaters. The last three feed the SRAM address and reset paths.
+WAIT_DATA = {"fanout1396": 4, "fanout1672": 2, "fanout1400": 2,
+             "wire6956": 2, "wire7056": 4, "fanout2207": 4}
+
+
+def wait_drives(tree):
+    if not any(q == "waiting" for _, _, q in tree.values()):
+        return {}
+    if any(n not in tree or tree[n][0] != "buf_2" for n in WAIT_CLOCK):
+        raise ValueError("Recheck the Revision 6 SNI clock repeater plan")
+    return WAIT_CLOCK
+
+
+def verify_signal_sizes(before, after):
+    """Check both incident nets on each of the six resized data repeaters."""
+    if not wait_drives(read_tree(before)):
+        return
+    if __package__:
+        from .hold_recovery import cells
+    else:
+        from hold_recovery import cells
+    old, new = cells(before), cells(after)
+    for n, size in WAIT_DATA.items():
+        kind, pins = old[n]
+        if kind != "buf_1" or pins.keys() != {"A", "X"} or new[n] != (f"buf_{size}", pins):
+            raise ValueError(f"Unexpected Revision 6 signal repeater at {n}")
+
 
 def read_tree(netlist):
     """Return {name: (cell, driver, Q)} for the IHP clock network."""
@@ -124,6 +162,55 @@ def shared_cuts(tree, children):
     raise ValueError("Unexpected matched core branches or timing spine")
 
 
+def wait_cuts(tree, children, chains):
+    """Advance matched core, wait and always-on trees on the 6x4 R6 tile."""
+    runs = []
+    for start, (_, parent, _) in tree.items():
+        if not start.startswith("delaybuf_") or not parent.startswith(("delaybuf_", "clkbuf_")):
+            continue
+        if parent.startswith("delaybuf_") and len(children[parent]) == 1:
+            continue
+        source = parent
+        seen = {start}
+        while source.startswith(("delaybuf_", "clkbuf_")):
+            if source in seen:
+                raise ValueError(f"Clock loop at {source}")
+            seen.add(source)
+            source = tree[source][1]
+        if source != "core_gate":
+            continue
+        run = [start]
+        while len(children[run[-1]]) == 1:
+            nxt, = children[run[-1]]
+            if not nxt.startswith("delaybuf_"):
+                break
+            run.append(nxt)
+        if len(run) >= 9 or (len(run) == 4 and tree["lane0.packet_gate"][1] in children[run[-1]]):
+            runs.append(run)
+    # One common context trunk, the interface, the shared packet tap
+    # and two lane 0 branches. Advance the SNI launch while keeping the
+    # total advance of each lane 0 capture branch at seven stages.
+    # Preserve the first and last driver on every run, plus all taps.
+    if (sorted(map(len, runs)) != [4, 9, 9, 13, 13] or
+            [len(chains[k]) for k in ("PIN", "core_gate")] != [22, 26]):
+        raise ValueError("Unexpected Revision 6 balancing branches")
+    packet, = (run for run in runs if len(run) == 4)
+    interface, = (run for run in runs if "interface_gate" in children[run[-1]])
+    cuts = set(packet[1:-1] + interface[1:-1])
+    for run in runs:
+        if run in (packet, interface):
+            continue
+        source = tree[run[0]][1]
+        while source.startswith("clkbuf_"):
+            source = tree[source][1]
+        cuts.update(run[3:8] if source == packet[-1] else run[1:8])
+    # Retain two intermediate stages on the input tree. Further advance
+    # would consume hold margin on the lane 1 receive register.
+    cuts.update(chains["PIN"][i] for i in (2, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 16))
+    cuts.update(chains["core_gate"][i] for i in (2, 4, 6, 9, 12, 15, 18, 21))
+    return cuts, {packet[0], interface[0], tree["core_gate"][1]}
+
+
 def plan(tree):
     children = defaultdict(list)
     for name, (cell, parent, _) in tree.items():
@@ -152,20 +239,24 @@ def plan(tree):
             if node in chains or len(stages) <= max(BYPASS_STAGES[node]):
                 raise ValueError(f"Unexpected balancing chain on {node}")
             chains[node] = stages[::-1]
-    # With the interface gate, the core clock drives only child gates.
-    # Older layouts also have a directly clocked core register tree.
+    # Revision 6 samples the wait grant on the last active core edge,
+    # even when no interface updates are needed.
     expected_chains = set(BYPASS_STAGES)
-    if "interface_gate" in tree:
+    if "interface_gate" in tree and not any(q == "waiting" for _, _, q in tree.values()):
         expected_chains.remove("core_gate")
     if chains.keys() != expected_chains:
         raise ValueError("Missing register clock chain")
     bypass = {chain[stage-1] for root, chain in chains.items()
               for stage in BYPASS_STAGES[root]}
     compact = False
+    keep_drive = set()
     if "interface_gate" in tree:
         # The earlier compact clock plan is tied to its exact CTS clusters.
         # Recompute leaf sizes and keep the shared trunks on SNI designs.
-        if not any(q and q.endswith(".stream.sni_data") for _, _, q in tree.values()):
+        if "core_gate" in chains:
+            cuts, keep_drive = wait_cuts(tree, children, chains)
+            bypass.update(cuts)
+        elif not any(q and q.endswith(".stream.sni_data") for _, _, q in tree.values()):
             core, sync, compact = shared_cuts(tree, children)
             if len(chains["PIN"]) <= max(sync) + 1:
                 raise ValueError("Short synchronizer balancing chain")
@@ -229,13 +320,14 @@ def plan(tree):
     for name in bypass:
         if any(n.endswith("_gate") for n in children[name]):
             small.discard(tree[name][1])
-    small -= bypass
+    small -= bypass | keep_drive
     return sorted(bypass), sorted(small)
 
 
 def write_actions(directory, small, bypass=(), moves=(), leaves=()):
     """Emit every list, including empty ones, on each pass through trim_clocks.tcl."""
     directory = Path(directory)
+    (directory / "drive.txt").write_text("")
     (directory / "launch_taps.txt").write_text("")
     with (directory / "connect.txt").open("w") as out:
         for row in moves:
@@ -289,7 +381,15 @@ def launch_taps(tree):
 def write_plan(netlist, directory):
     tree = read_tree(Path(netlist).read_text())
     bypass, small = plan(tree)
-    write_actions(directory, small, bypass=bypass)
+    drives = wait_drives(tree)
+    write_actions(directory, [n for n in small if n not in drives], bypass=bypass)
+    if drives:
+        with (Path(directory) / "drive.txt").open("w") as stream:
+            for name, size in drives.items():
+                if size != 2:
+                    print(name, "CLOCK", 2, size, file=stream)
+            for name, size in WAIT_DATA.items():
+                print(name, "SIGNAL", 1, size, file=stream)
     (Path(directory) / "launch_taps.txt").write_text("".join(
         f"{inv} {src}\n" for inv, src in sorted(launch_taps(tree).items())))
 
@@ -306,6 +406,9 @@ def verify(before, after, *, launch_eco=False):
         while driver in bypass:
             driver = before[driver][1]
         expected[name] = ("buf_1" if name in small else cell, driver, q)
+    for name, size in wait_drives(before).items():
+        _, driver, q = expected[name]
+        expected[name] = (f"buf_{size}", driver, q)
     if launch_eco:
         for lane in ("lane0", "lane1"):
             for signal in ("sni_data", "sni_enable"):

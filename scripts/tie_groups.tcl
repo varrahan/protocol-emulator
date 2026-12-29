@@ -5,7 +5,7 @@ proc reset_pair {block reg name signal} {
     set tie [$block findInst $name]
     set net [$block findNet $signal]
     if {$ff eq "NULL" || $tie eq "NULL" || $net eq "NULL" ||
-        [[$ff getMaster] getName] ne "sg13cmos5l_dfrbpq_1" ||
+        [[$ff getMaster] getName] ni {sg13cmos5l_dfrbpq_1 sg13cmos5l_dfrbpq_2} ||
         [[$tie getMaster] getName] ne "sg13cmos5l_tiehi" ||
         [[[$ff findITerm RESET_B] getNet] getId] != [$net getId] ||
         [[[$tie findITerm L_HI] getNet] getId] != [$net getId] ||

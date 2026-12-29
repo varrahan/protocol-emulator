@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Require positive OpenROAD PSM connectivity evidence for both tile supplies."""
 from pathlib import Path
+import re
 
 RAILS = ("VPWR", "VGND")
 METRIC = "design__power_grid_violation__count"
@@ -45,3 +46,32 @@ def check_grid_reports(run, metrics):
     for rail in RAILS:
         if "PSM-0025" in text or f"All shapes on net {rail} are connected." not in text:
             raise ValueError(f"{report} did not confirm connectivity of {rail}")
+
+
+def check_power_pins(text):
+    """Check named rail connections on the final OpenROAD powered netlist."""
+    for rail in RAILS:
+        if not re.search(rf"^\s*inout\s+{rail}\s*;", text, re.M):
+            raise ValueError(f"Missing supply port {rail}")
+    gates, muxes, memories = set(), set(), set()
+    for master, name, body in re.findall(
+            r"^\s*(sg13cmos5l_lgcp_1|sg13cmos5l_mux2_\d+|RM_IHPSG13_\w+)"
+            r"\s+\\?(\S+)\s+\(([^;]*)\);", text, re.M):
+        supplies = {"VDD": "VPWR", "VSS": "VGND"}
+        if master == "sg13cmos5l_lgcp_1":
+            gates.add(name)
+        elif master.startswith("RM_IHPSG13_"):
+            memories.add(name)
+            supplies = {"VDD!": "VPWR", "VDDARRAY!": "VPWR", "VSS!": "VGND"}
+        elif name.endswith(".sni_oe_mux"):
+            muxes.add(name)
+        else:
+            continue
+        for pin, rail in supplies.items():
+            nets = re.findall(rf"\.\\?{pin}\s*\(\s*([^\s)]*)\s*\)", body)
+            if nets != [rail]:
+                raise ValueError(f"Expected {name}/{pin} on {rail}, got {nets}")
+    if len(gates) != 40 or muxes != {"lane0.sni_oe_mux", "lane1.sni_oe_mux"}:
+        raise ValueError("Expected 40 clock gates and both SNI output-enable muxes")
+    if memories != {f"lane{i}.sram_{bank}" for i in (0, 1) for bank in ("lo", "hi")}:
+        raise ValueError("Missing SRAM power connections")

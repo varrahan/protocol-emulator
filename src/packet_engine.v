@@ -5,6 +5,9 @@
 // gated core clock domain. SRAM uses a byte mask and one-cycle read latency.
 // The caller holds a synthetic descriptor until DONE, leaving the SRAM free.
 module packet_engine (
+`ifdef USE_POWER_PINS
+    inout wire VPWR, VGND,
+`endif
     input wire clk, reset, cancel, issue,
     input wire [3:0] command,
     input wire option,
@@ -199,6 +202,9 @@ module packet_engine (
     wire configure = !cancel && state==DECODE;
     wire poly_clk;
     sg13cmos5l_lgcp_1 poly_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || (configure && op==POLY)), .GCLK(poly_clk)
     );
     always @(posedge poly_clk)
@@ -206,6 +212,9 @@ module packet_engine (
 
     wire seed_clk;
     sg13cmos5l_lgcp_1 seed_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || (configure && op==SEED)), .GCLK(seed_clk)
     );
     always @(posedge seed_clk)
@@ -213,6 +222,9 @@ module packet_engine (
 
     wire complement_clk;
     sg13cmos5l_lgcp_1 complement_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || (configure && op==XOROUT)), .GCLK(complement_clk)
     );
     always @(posedge complement_clk)
@@ -220,6 +232,9 @@ module packet_engine (
 
     wire residue_clk;
     sg13cmos5l_lgcp_1 residue_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || (configure && op==RESIDUE)), .GCLK(residue_clk)
     );
     always @(posedge residue_clk)
@@ -227,6 +242,9 @@ module packet_engine (
 
     wire count_clk;
     sg13cmos5l_lgcp_1 count_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
         .CLK(clk), .GATE(reset || state==DECODE || tx_advance || rx_advance),
         .GCLK(count_clk)
     );
@@ -299,7 +317,11 @@ module packet_engine (
     wire setup_clk;
     wire setup_enable = reset || (!cancel && (
         (state==IDLE && issue) || (state==DECODE && (op==CONFIG || op==POLY))));
-    sg13cmos5l_lgcp_1 setup_gate (.CLK(clk), .GATE(setup_enable), .GCLK(setup_clk));
+    sg13cmos5l_lgcp_1 setup_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
+        .CLK(clk), .GATE(setup_enable), .GCLK(setup_clk));
     always @(posedge setup_clk) begin
         op <= op_d;
         flag <= flag_d;
@@ -323,7 +345,11 @@ module packet_engine (
     wire bytes_clk;
     wire bytes_enable = reset || (!cancel && (
         state==DECODE || mem_rd || mem_wr || read_pipe || rx_advance));
-    sg13cmos5l_lgcp_1 bytes_gate (.CLK(clk), .GATE(bytes_enable), .GCLK(bytes_clk));
+    sg13cmos5l_lgcp_1 bytes_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
+        .CLK(clk), .GATE(bytes_enable), .GCLK(bytes_clk));
     always @(posedge bytes_clk) begin
         cursor <= cursor_d;
         left <= left_d;
@@ -343,7 +369,11 @@ module packet_engine (
         ((state==ARM_RX || state==SAMPLE) && phase==IDENT && bitno==7 && sample_now) ||
         ((state==ARM_RX || state==SAMPLE) && usb && usb_zero) ||
         state==SE0 || (state==TAIL && ticks==0)));
-    sg13cmos5l_lgcp_1 report_gate (.CLK(clk), .GATE(report_enable), .GCLK(report_clk));
+    sg13cmos5l_lgcp_1 report_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
+        .CLK(clk), .GATE(report_enable), .GCLK(report_clk));
     always @(posedge report_clk) begin
         result <= result_d;
         status <= status_d;
@@ -360,7 +390,11 @@ module packet_engine (
     wire symbol_enable = reset || (!cancel && (
         (state==GAP && tick) || state==DECODE || state==CHECK ||
         (state==EMIT && tick) || ((state==ARM_RX || state==SAMPLE) && sample_now)));
-    sg13cmos5l_lgcp_1 symbol_gate (.CLK(clk), .GATE(symbol_enable), .GCLK(symbol_clk));
+    sg13cmos5l_lgcp_1 symbol_gate (
+`ifdef USE_POWER_PINS
+        .VDD(VPWR), .VSS(VGND),
+`endif
+        .CLK(clk), .GATE(symbol_enable), .GCLK(symbol_clk));
     always @(posedge symbol_clk) begin
         phase <= phase_d;
         prefix_left <= prefix_left_d;

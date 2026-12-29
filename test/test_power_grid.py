@@ -2,7 +2,7 @@
 """Connectivity must be positively verified after extension and again after fill."""
 import pytest
 
-from scripts.power_grid import INITIAL, METRIC, RAILS, check_grid_reports, grid_metrics
+from scripts.power_grid import INITIAL, METRIC, RAILS, check_grid_reports, check_power_pins, grid_metrics
 
 
 GOOD = "".join(f"[INFO PSM-0040] All shapes on net {rail} are connected.\n" for rail in RAILS)
@@ -63,3 +63,25 @@ def test_grid_checks_both_stages_and_aggregate(tmp_path):
         with pytest.raises(ValueError):
             check_grid_reports(tmp_path, metrics)
         log.write_text(GOOD)
+
+
+def test_powered_instances():
+    text = " inout VPWR;\n inout VGND;\n"
+    for i in range(40):
+        text += f" sg13cmos5l_lgcp_1 gate{i} (.VDD(VPWR), .VSS(VGND));\n"
+    for i in range(2):
+        text += f" sg13cmos5l_mux2_2 \\lane{i}.sni_oe_mux  (.VSS(VGND),\n .VDD(VPWR));\n"
+        for bank in ("lo", "hi"):
+            text += (f" RM_IHPSG13_1P_256x32_c2_bm_bist \\lane{i}.sram_{bank} "
+                     "(.\\VDD! (VPWR), .\\VDDARRAY! (VPWR), .\\VSS! (VGND));\n")
+    check_power_pins(text)
+    for broken in (
+        text.replace("inout VGND;", ""),
+        text.replace(".VDD(VPWR)", ".VDD(VGND)", 1),
+        text.replace(".VSS(VGND),\n", "", 1),
+        text.replace(".\\VDDARRAY! (VPWR)", ".\\VDDARRAY! ()", 1),
+        text.replace("lane0.sni_oe_mux", "lane0.other"),
+        text.replace("gate1 ", "gate0 "),
+    ):
+        with pytest.raises(ValueError):
+            check_power_pins(broken)
